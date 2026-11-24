@@ -220,7 +220,8 @@ class DealerBrain:
         if not self.knows_current():
             if me.has("magnifyingGlass"):
                 return Action("use", "magnifyingGlass")
-            if me.has("phone"):
+            # 原版 AI 只在剩余超过 2 发时才用手机
+            if me.has("phone") and len(game.chamber) > 2:
                 return Action("use", "phone")
             if me.has("beer") and len(game.chamber) > 1:
                 return Action("use", "beer")
@@ -451,14 +452,9 @@ class Game:
         """随机给一件道具；道具栏满了返回 None。"""
         if len(actor.inventory) >= MAX_ITEMS:
             return None
-        for _ in range(64):
-            item = self.rng.choice(ITEM_KEYS)
-            # 原作里同一个人不能同时拿两部手机
-            if item == "phone" and actor.has("phone"):
-                continue
-            actor.inventory.append(item)
-            return item
-        return None
+        item = self.rng.choice(ITEM_KEYS)
+        actor.inventory.append(item)
+        return item
 
     def give_items(self, actor: Actor, count: int) -> list[str]:
         got: list[str] = []
@@ -474,12 +470,17 @@ class Game:
     def peek_phone(self) -> tuple[int, int]:
         """手机：随机预知一颗“未来”的子弹，返回 (偏移, 类型)。
 
-        偏移含义与桌面显示一致：0 是当前这颗，1 是下一颗……
-        剩余子弹不足 3 发时返回 (-1, -1)。
+        照原版 BurnerPhone.gd：
+        * 永远不看当前这一发（索引从 1 开始）；
+        * 范围是第 2 发到最后一发；
+        * 文案只到“第 7 发”，索引 7/8 退回到 6；
+        * 只剩 1 发时给不出信息，返回 (-1, -1)。
         """
-        if len(self.chamber) < 3:
+        if len(self.chamber) < 2:
             return -1, -1
-        offset = self.rng.randint(2, len(self.chamber) - 1)
+        offset = self.rng.randint(1, len(self.chamber) - 1)
+        if offset >= 7:
+            offset = 6
         return offset, self.chamber[offset]
 
     def shoot(self, shooter: str, target: str) -> tuple[int | None, int, bool]:
@@ -588,6 +589,9 @@ class Game:
             actor.take(index)
             if offset < 0:
                 return UseResult(item, ok=False, consumed=True, reason="notEnoughBullets")
+            # 庄家也要把看到的结果记进记忆，否则手机等于白用
+            if actor.key == "dealer":
+                self.brain.remember(offset, bullet)
             return UseResult(item, value=bullet, offset=offset)
 
         if item == "adrenaline":

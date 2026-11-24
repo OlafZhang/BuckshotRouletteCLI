@@ -49,15 +49,22 @@ _prepare_streams()
 
 # 打字机速度：小于 1 表示更快。彩蛋可以临时改它。
 _speed = float(getattr(gameConfig, "TYPRINT_SPEED_UP", 0.5))
+# HURRY 彩蛋会把速度压到 0.05；此时固定等待也跟着缩，才算真的“关掉特效”
+_fast = _speed <= 0.1
 
 
 def set_speed(value: float) -> None:
-    global _speed
+    global _speed, _fast
     _speed = max(0.0, float(value))
+    _fast = _speed <= 0.1
 
 
 def get_speed() -> float:
     return _speed
+
+
+def is_fast() -> bool:
+    return _fast
 
 
 # ---------------------------------------------------------------------------
@@ -129,10 +136,12 @@ def tyPrintErase(
     """
     tyPrint(text, sleepTime=sleepTime, endWithNewLine=False)
     if hold:
-        time.sleep(hold)
+        time.sleep(hold * 0.2 if _fast else hold)
 
     if eraseDelay is None:
         eraseDelay = (sleepTime if sleepTime is not None else _speed * 0.1) * 0.6
+    if _fast:
+        eraseDelay *= 0.2
 
     for _char, width in reversed(_visible_chars(text)):
         if width <= 0:
@@ -154,8 +163,10 @@ def erase_line() -> None:
 
 
 def pause(seconds: float = 1.0) -> None:
-    if seconds > 0:
-        time.sleep(seconds)
+    if seconds <= 0:
+        return
+    # HURRY 模式下连等待也压缩，不然只快打字机、还是要干等
+    time.sleep(seconds * 0.2 if _fast else seconds)
 
 
 def ask(prompt: str = "") -> str:

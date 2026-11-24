@@ -58,8 +58,10 @@ def _announce_round(game: Game, info: dict, cheat: bool) -> None:
         f"{LANG_ROUND_THIS_ATHEAD}{game.round_no}{LANG_ROUND_THIS_ATTAIL}"
         f"{LANG_ROUND_TOTAL_ATHEAD}{game.total_round}{LANG_ROUND_TOTAL_ATTAIL}"
     )
+    ui.pause(4.0)
     ui.tyPrint("⚡" * info["health"])
     ui.tyPrint(f"{LANG_HEALTH_ATHEAD}{cText(info['health'], 'yellow')}{LANG_HEALTH_ATTAIL}")
+    ui.pause(1.0)
     ui.tyPrint(f"{LANG_ITEM_ATHEAD}{cText(info['item_count'], 'yellow')}{LANG_ITEM_ATTAIL}")
 
     for item in info["player_items"]:
@@ -67,8 +69,10 @@ def _announce_round(game: Game, info: dict, cheat: bool) -> None:
             f"{LANG_ITEM_PLAYER_GET_ATHEAD}{cText(ui.item_name(item), 'yellow')}"
             f"{LANG_ITEM_PLAYER_GET_ATTAIL}"
         )
+        ui.pause(1.0)
     if len(info["player_items"]) < info["item_count"]:
         ui.tyPrint(LANG_ITEM_OUT_OF_SPACE)
+    ui.pause(1.0)
 
     battle.show_chamber(game, cheat)
 
@@ -76,7 +80,7 @@ def _announce_round(game: Game, info: dict, cheat: bool) -> None:
 def _reload(game: Game, cheat: bool) -> None:
     ui.clear(gameConfig.debugMode)
     ui.tyPrint(LANG_BULLET_RELOADING)
-    ui.pause(0.8)
+    ui.pause(2.0)
 
     game.player.skip = False
     game.dealer.skip = False
@@ -88,8 +92,10 @@ def _reload(game: Game, cheat: bool) -> None:
             f"{LANG_ITEM_PLAYER_GET_ATHEAD}{cText(ui.item_name(item), 'yellow')}"
             f"{LANG_ITEM_PLAYER_GET_ATTAIL}"
         )
+        ui.pause(1.0)
     if len(info["player_items"]) < info["item_count"]:
         ui.tyPrint(LANG_ITEM_OUT_OF_SPACE)
+    ui.pause(1.0)
 
     battle.show_chamber(game, cheat)
 

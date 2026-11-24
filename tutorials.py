@@ -50,8 +50,10 @@ def tutorialMainThread() -> None:
 def _announce_stage(game: Game, info: dict, cheat: bool) -> None:
     ui.clear(gameConfig.debugMode)
     ui.tyPrint(LANG_STAGE_TITLE.format(stage=game.stage_no, total=game.total_stages))
+    ui.pause(4.0)
     ui.tyPrint("⚡" * info["health"])
     ui.tyPrint(f"{LANG_HEALTH_ATHEAD}{cText(info['health'], 'yellow')}{LANG_HEALTH_ATTAIL}")
+    ui.pause(1.0)
 
     if info["item_count"]:
         ui.tyPrint(f"{LANG_ITEM_ATHEAD}{cText(info['item_count'], 'yellow')}{LANG_ITEM_ATTAIL}")
@@ -60,10 +62,12 @@ def _announce_stage(game: Game, info: dict, cheat: bool) -> None:
                 f"{LANG_ITEM_PLAYER_GET_ATHEAD}{cText(ui.item_name(item), 'yellow')}"
                 f"{LANG_ITEM_PLAYER_GET_ATTAIL}"
             )
+            ui.pause(1.0)
         if len(info["player_items"]) < info["item_count"]:
             ui.tyPrint(LANG_ITEM_OUT_OF_SPACE)
     else:
         ui.tyPrint(LANG_NO_ITEMS_THIS_STAGE)
+        ui.pause(1.0)
 
     battle.show_chamber(game, cheat)
 
@@ -91,7 +95,7 @@ def _advance_round(game: Game, cheat: bool) -> None:
     """弹夹打空：进入本关下一轮，双方按关卡配置重新抽道具。"""
     ui.clear(gameConfig.debugMode)
     ui.tyPrint(LANG_BULLET_RELOADING)
-    ui.pause(0.8)
+    ui.pause(2.0)
 
     game.player.skip = False
     game.dealer.skip = False
@@ -111,8 +115,10 @@ def _advance_round(game: Game, cheat: bool) -> None:
                 f"{LANG_ITEM_PLAYER_GET_ATHEAD}{cText(ui.item_name(item), 'yellow')}"
                 f"{LANG_ITEM_PLAYER_GET_ATTAIL}"
             )
+            ui.pause(1.0)
         if len(got) < count:
             ui.tyPrint(LANG_ITEM_OUT_OF_SPACE)
+        ui.pause(1.0)
 
     battle.show_chamber(game, cheat)
 
@@ -125,7 +131,8 @@ def _god_waiver(game: Game) -> None:
     game.flags["seen_god"] = True
     text = LANG_GOD_WAIVER
     # tyPrintErase 内部会先按打字机打印，再逐字退格；不用额外再打一遍
-    ui.tyPrintErase(text, sleepTime=0.02, eraseDelay=0.012, hold=1.0)
+    ui.tyPrintErase(text, sleepTime=0.02, eraseDelay=0.012, hold=2.2)
+    ui.pause(1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -135,22 +142,22 @@ def _god_waiver(game: Game) -> None:
 def _doctor_revive() -> None:
     ui.clear()
     ui.tyPrint(LANG_DOCTOR_REVIVE)
-    ui.pause(1.5)
+    ui.pause(3.0)
     ui.tyPrint(LANG_DOCTOR_RETRY)
-    ui.pause(1.2)
+    ui.pause(2.0)
 
 
 def _true_death() -> None:
     ui.clear()
     ui.tyPrint(LANG_TRUE_DEATH)
-    ui.pause(2.0)
+    ui.pause(3.0)
     ui.clear()
 
 
 def _stage_clear(name: str) -> None:
     ui.clear()
     print(f"{name}{LANG_YOU_WIN}")
-    ui.pause(1.5)
+    ui.pause(2.5)
 
 
 def _all_clear() -> None:
