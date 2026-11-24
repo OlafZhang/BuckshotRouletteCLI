@@ -1,1 +1,3 @@
 br.log
+__pycache__/
+*.pyc

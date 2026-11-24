@@ -1,48 +1,51 @@
-from gameConfig import LANGUAGE,TOTAL_ROUND,debugMode
-import os
-import time
+"""《恶魔轮盘》命令行版 —— 主菜单入口。"""
 
-if LANGUAGE == "zhcn":
-    from language_zhcn import *
-elif LANGUAGE == "en":
-    from language_en import *
-else:
-    from language_en import *
+import gameConfig
+import ui
+from lang import *
 
-def clear():
-    os.system("cls") if os.name == "nt" else os.system("clear")
+TITLE_ART = r"""
+  ____                  _             _     ____             _       _      
+ | __ ) _   _  ___  ___| |__   ___ | |_  |  _ \ ___  _   _| |_   | | ___ 
+ |  _ \| | | |/ __|/ __| '_ \ / _ \| __| | |_) / _ \| | | | __|  | |/ _ \
+ | |_) | |_| | (__| (__| | | | (_) | |_  |  _ < (_) | |_| | |_   | |  __/
+ |____/ \__,_|\___|\___|_| |_|\___/ \__| |_| \_\___/ \__,_|\__|  |_|\___|
+"""
 
-clear()
-try:
+
+def main() -> None:
     while True:
+        ui.clear()
+        print(TITLE_ART)
         print(f"{LANG_ENTRY_TITLE}")
         print(f"{LANG_ENTRY_SUBTITLE_1}")
         print("")
-        if debugMode:
+        if gameConfig.debugMode:
             print(">Debug mode enabled.<")
-        else:
-            print("")
         print("")
         print(f"1) {LANG_ENTRY_SELECT_1}")
         print(f"2) {LANG_ENTRY_SELECT_2}")
         print(f"3) {LANG_ENTRY_SELECT_3}")
-        choice = input(">>> ")
-        if choice == "1":
-            clear()
-            print("Developing.../开发中...")
-            time.sleep(3)
-        elif choice == "2":
-            clear()
-            from normal import normalGameMainThread
-            normalGameMainThread(totalRound=TOTAL_ROUND)
-            continue
-        elif choice == "3":
-            clear()
-            break
-        else:
-            pass
-        clear()
-except KeyboardInterrupt:
-    clear()
 
-    
+        choice = ui.ask(">>> ").strip()
+
+        if choice == "1":
+            ui.clear()
+            from tutorials import tutorialMainThread
+
+            tutorialMainThread()
+        elif choice == "2":
+            ui.clear()
+            from normal import normalGameMainThread
+
+            normalGameMainThread()
+        elif choice == "3":
+            ui.clear()
+            break
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        ui.clear()
