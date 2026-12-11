@@ -187,3 +187,21 @@ LANG_TRUE_DEATH = "这次没有人能救你了。"
 LANG_STAGE_CLEAR = "你赢了这一关。"
 LANG_ALL_CLEAR = "三关全胜。你带着钱离开了这里。"
 LANG_GOD_WAIVER = "你获得了一张生死状，沾满了血迹，落款：... ...GOD"
+
+# ---- 原作剧情台词（教程模式，文本照原作本地化文件）----
+# 玩家用肾上腺素抢庄家道具时的播报
+LANG_PLAYER_RAP_ATHEAD = f"你抢走了{LANG_DEALER}的"
+LANG_PLAYER_RAP_ATTAIL = "。"
+
+# 第一关首次装弹 / 第一关第二轮装弹
+LANG_DEALER_INSERT_SHELLS = f"[{LANG_DEVIL}]：我以未知的顺序装入子弹。"
+LANG_DEALER_HIDDEN_SEQUENCE = f"[{LANG_DEVIL}]：它们按照隐藏的次序进入弹膛。"
+
+# 第二关开场
+LANG_DEALER_STAGE2_INTRO = f"[{LANG_DEVIL}]：我们来让事情更有趣一点……"
+LANG_DEALER_STAGE2_ITEMS = f"[{LANG_DEVIL}]：每次装弹之前，都能再拿几件道具。"
+
+# 第三关开场（发道具之前）
+LANG_DEALER_FINAL_SHOWDOWN_1 = f"[{LANG_DEVIL}]：终于，我们来到了最终的决战。"
+LANG_DEALER_FINAL_SHOWDOWN_2 = f"[{LANG_DEVIL}]：没有心脏除颤器，也没有输血。"
+LANG_DEALER_FINAL_SHOWDOWN_3 = f"[{LANG_DEVIL}]：现在，你我二人，在生与死的边缘起舞。"

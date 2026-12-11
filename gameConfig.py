@@ -7,8 +7,9 @@ LANGUAGE = 'zhcn'
 # Global speed var in Method: typrint() , less than 1 means print faster.
 TYPRINT_SPEED_UP = 0.5
 
-# 调试模式：开启后不清屏，方便查看历史输出
-# Debug mode: keeps old output on screen instead of clearing it.
+# 调试模式：开启后不清屏，并把关键状态打到屏幕上（调试输出固定英文，不参与多语言）
+# Debug mode: keeps old output on screen and prints key state to the console.
+# Debug output is always in English and is not localized.
 debugMode = False
 
 # ---- 普通模式（随机三局）参数 ----

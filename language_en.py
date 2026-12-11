@@ -187,3 +187,21 @@ LANG_TRUE_DEATH = "Nobody can save you this time."
 LANG_STAGE_CLEAR = "You won this stage."
 LANG_ALL_CLEAR = "All three stages cleared. You leave with the money."
 LANG_GOD_WAIVER = "You obtained a waiver covered in blood. Signed: ... ...GOD"
+
+# ---- Original Story Mode lines (tutorial mode, text taken from the game's own localization files) ----
+# Narration when the player steals a dealer item with adrenaline
+LANG_PLAYER_RAP_ATHEAD = f"You snatch the {LANG_DEALER}'s "
+LANG_PLAYER_RAP_ATTAIL = "."
+
+# Stage 1: first load / second load of stage 1
+LANG_DEALER_INSERT_SHELLS = f"[{LANG_DEVIL}] I INSERT THE SHELLS IN AN UNKNOWN ORDER."
+LANG_DEALER_HIDDEN_SEQUENCE = f"[{LANG_DEVIL}] THEY ENTER THE CHAMBER IN A HIDDEN SEQUENCE."
+
+# Stage 2 opening
+LANG_DEALER_STAGE2_INTRO = f"[{LANG_DEVIL}] LET'S MAKE THIS A LITTLE MORE INTERESTING ..."
+LANG_DEALER_STAGE2_ITEMS = f"[{LANG_DEVIL}] MORE ITEMS BEFORE EVERY LOAD."
+
+# Stage 3 opening (before items are dealt)
+LANG_DEALER_FINAL_SHOWDOWN_1 = f"[{LANG_DEVIL}] LONG LAST, WE ARRIVE AT THE FINAL SHOWDOWN."
+LANG_DEALER_FINAL_SHOWDOWN_2 = f"[{LANG_DEVIL}] NO MORE DEFIBRILLATORS. NO MORE BLOOD TRANSFUSIONS."
+LANG_DEALER_FINAL_SHOWDOWN_3 = f"[{LANG_DEVIL}] NOW, ME AND YOU, WE ARE DANCING ON THE EDGE OF LIFE AND DEATH."

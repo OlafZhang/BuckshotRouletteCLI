@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import random
 
+import debug
 import gameConfig
 import ui
 from core import LIVE, Game
@@ -71,6 +72,9 @@ def say_hello(name: str) -> None:
 
 def show_chamber(game: Game, cheat: bool) -> None:
     """展示弹夹（界面会打乱顺序，除非彩蛋）。"""
+    debug.log(
+        "chamber=%s live=%s blank=%s", game.chamber, game.remaining_live, game.remaining_blank
+    )
     ui.desk(game, show_bullet=True, cheat=cheat)
     ui.tyPrint(
         f"{LANG_BULLET_SHOW_LIVE_ATHEAD}{cText(game.remaining_live, 'red')}"
@@ -80,6 +84,17 @@ def show_chamber(game: Game, cheat: bool) -> None:
     )
     ui.pause(3.0)
     ui.clear(gameConfig.debugMode)
+
+
+def _blackout(seconds: float = 2.5) -> None:
+    """玩家受伤时的黑屏演出：先清屏、静默几秒，再让玩家看到扣血。
+
+    原版中弹后画面会直接黑掉，再被起搏器电醒；这里用“清屏 + 静默”
+    还原那种断片感。这段演出刻意不受 debugMode 影响——即使开着 debug
+    也要先黑屏，否则扣血就只是挤在一堆日志里的普通一行。
+    """
+    ui.clear()
+    ui.pause(seconds)
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +143,15 @@ def _player_use_item(game: Game, index: int) -> None:
         return
 
     result = game.use_item(player, index)
+    debug.log(
+        "player uses %s ok=%s consumed=%s value=%s offset=%s reason=%s",
+        result.item,
+        result.ok,
+        result.consumed,
+        result.value,
+        result.offset,
+        result.reason or "-",
+    )
     _narrate_player_use(game, result)
 
     if result.item == "adrenaline" and result.ok:
@@ -154,8 +178,8 @@ def _player_shoot(game: Game) -> bool:
         ui.pause(random.uniform(2.0, 4.0))
 
         bullet, damage, cut = game.shoot("player", target)
-        if cut:
-            ui.tyPrint(LANG_WIRE_CUT)
+        debug.log("player shoot target=%s bullet=%s damage=%s cut=%s chamber=%s",
+                  target, bullet, damage, cut, game.chamber)
 
         if bullet == LIVE:
             ui.tyPrint(LANG_SOUND_BOOM)
@@ -163,13 +187,19 @@ def _player_shoot(game: Game) -> bool:
             ui.tyPrint(LANG_PLAYER_SHOOT_LIVE)
             ui.pause(1.0)
             if target == "dealer":
+                if cut:
+                    ui.tyPrint(LANG_WIRE_CUT)
                 ui.tyPrint(
                     f"{LANG_DAMAGE_DEALER_ATHEAD}{cText(damage, 'red')}{LANG_DAMAGE_DEALER_ATTAIL}"
                 )
             else:
+                # 玩家自己中弹：清屏黑一下，再显示扣血（庄家不需要这个演出）
+                _blackout()
                 ui.tyPrint(
                     f"{LANG_DAMAGE_PLAYER_ATHEAD}{cText(damage, 'red')}{LANG_DAMAGE_PLAYER_ATTAIL}"
                 )
+                if cut:
+                    ui.tyPrint(LANG_WIRE_CUT)
             ui.pause(2.5)
             return False
 
@@ -211,6 +241,11 @@ def _player_adrenaline(game: Game) -> None:
             continue
 
         game.steal(game.player, dealer, index)
+        debug.log("player adrenaline steals %s", item)
+        ui.tyPrint(
+            f"{LANG_PLAYER_RAP_ATHEAD}{cText(ui.item_name(item), 'yellow')}{LANG_PLAYER_RAP_ATTAIL}"
+        )
+        ui.pause(2.0)
         result = game.use_item(game.player, -1)
         _narrate_player_use(game, result)
         return
@@ -311,6 +346,8 @@ def _narrate_player_use(game: Game, result) -> None:
             )
             ui.pause(3.0)
         else:
+            # 吃过期药品扣血：和中弹一样先黑屏，再让玩家看到扣了多少
+            _blackout()
             ui.tyPrint(
                 f"{LANG_PLAYER_USE_EXPIREDMEDICINE_EXPLANATION_FAIL_ATHEAD}"
                 f"{cText(abs(result.value), 'red')}"
@@ -341,6 +378,13 @@ def dealer_turn(game: Game) -> None:
             return
 
         action = game.brain.next_action(game, dealer, game.player)
+        debug.log(
+            "dealer action kind=%s item=%s target=%s memory=%s",
+            action.kind,
+            action.item or "-",
+            action.target or "-",
+            game.brain.known,
+        )
         if action.kind == "shoot":
             if _dealer_shoot(game, action.target):
                 continue  # 空包弹打自己，继续行动
@@ -357,16 +401,29 @@ def _dealer_act(game: Game, action) -> None:
             return
         index = dealer.inventory.index(action.item)
         result = game.use_item(dealer, index)
+        debug.log(
+            "dealer uses %s ok=%s consumed=%s value=%s offset=%s reason=%s",
+            result.item,
+            result.ok,
+            result.consumed,
+            result.value,
+            result.offset,
+            result.reason or "-",
+        )
         _narrate_dealer_use(result)
         return
 
     if action.kind == "steal":
         if not dealer.has("adrenaline") or not game.player.has(action.item):
             return
+        debug.log("dealer adrenaline steals %s", action.item)
         dealer.take(dealer.inventory.index("adrenaline"))
         ui.tyPrint(LANG_DEALER_USE_ADRENALINE)
+        # 抢到手 → 停一下 → 再播报使用，别让两句台词糊在一起
+        ui.pause(2.0)
         game.steal(dealer, game.player, game.player.inventory.index(action.item))
         ui.tyPrint(RAP_TEXT.get(action.item, ""))
+        ui.pause(2.0)
         result = game.use_item(dealer, -1)
         _narrate_dealer_use(result)
 
@@ -379,8 +436,8 @@ def _dealer_shoot(game: Game, target: str) -> bool:
     ui.pause(random.uniform(2.0, 4.0))
 
     bullet, damage, cut = game.shoot("dealer", target)
-    if cut:
-        ui.tyPrint(LANG_WIRE_CUT)
+    debug.log("dealer shoot target=%s bullet=%s damage=%s cut=%s chamber=%s",
+              target, bullet, damage, cut, game.chamber)
 
     if bullet == LIVE:
         ui.tyPrint(LANG_SOUND_BOOM)
@@ -388,10 +445,16 @@ def _dealer_shoot(game: Game, target: str) -> bool:
         ui.tyPrint(LANG_DEALER_SHOOT_LIVE)
         ui.pause(1.0)
         if target == "player":
+            # 玩家中弹：清屏黑一下，再显示扣血
+            _blackout()
             ui.tyPrint(
                 f"{LANG_DAMAGE_PLAYER_ATHEAD}{cText(damage, 'red')}{LANG_DAMAGE_PLAYER_ATTAIL}"
             )
+            if cut:
+                ui.tyPrint(LANG_WIRE_CUT)
         else:
+            if cut:
+                ui.tyPrint(LANG_WIRE_CUT)
             ui.tyPrint(
                 f"{LANG_DAMAGE_DEALER_ATHEAD}{cText(damage, 'red')}{LANG_DAMAGE_DEALER_ATTAIL}"
             )

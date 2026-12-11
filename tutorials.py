@@ -9,10 +9,24 @@ from __future__ import annotations
 import random
 
 import battle
+import debug
 import gameConfig
 import ui
 from core import Game
 from lang import *
+
+# 原作 Story Mode 里庄家在各关开场的台词。
+# 文本直接取自游戏自带的本地化文件（EN / ZHS），timing 也照原作：
+# 第一关在装弹时、第二关在开局、第三关在发道具之前。
+_STAGE_INTROS: dict[int, tuple[str, ...]] = {
+    1: (LANG_DEALER_INSERT_SHELLS,),
+    2: (LANG_DEALER_STAGE2_INTRO, LANG_DEALER_STAGE2_ITEMS),
+    3: (
+        LANG_DEALER_FINAL_SHOWDOWN_1,
+        LANG_DEALER_FINAL_SHOWDOWN_2,
+        LANG_DEALER_FINAL_SHOWDOWN_3,
+    ),
+}
 
 
 def tutorialMainThread() -> None:
@@ -48,9 +62,21 @@ def tutorialMainThread() -> None:
 # ---------------------------------------------------------------------------
 
 def _announce_stage(game: Game, info: dict, cheat: bool) -> None:
+    debug.log(
+        "tutorial stage=%s/%s round=%s/%s health=%s chamber=%s player_items=%s",
+        game.stage_no,
+        game.total_stages,
+        game.round_no,
+        game.total_rounds,
+        info["health"],
+        game.chamber,
+        game.player.inventory,
+    )
     ui.clear(gameConfig.debugMode)
     ui.tyPrint(LANG_STAGE_TITLE.format(stage=game.stage_no, total=game.total_stages))
     ui.pause(4.0)
+    # 原作里庄家会在每关开头说一两句，位置在发道具/装弹之前
+    _play_stage_intro(game)
     ui.tyPrint("⚡" * info["health"])
     ui.tyPrint(f"{LANG_HEALTH_ATHEAD}{cText(info['health'], 'yellow')}{LANG_HEALTH_ATTAIL}")
     ui.pause(1.0)
@@ -70,6 +96,18 @@ def _announce_stage(game: Game, info: dict, cheat: bool) -> None:
         ui.pause(1.0)
 
     battle.show_chamber(game, cheat)
+
+
+def _play_stage_intro(game: Game) -> None:
+    """播报本关的庄家开场白；每关只播一次，重试本关时不再念叨。"""
+    flag = f"intro_stage_{game.stage_no}"
+    if game.flags.get(flag):
+        return
+    game.flags[flag] = True
+
+    for line in _STAGE_INTROS.get(game.stage_no, ()):
+        ui.tyPrint(line)
+        ui.pause(2.5)
 
 
 def _battle(game: Game, cheat: bool) -> bool:
@@ -100,6 +138,19 @@ def _advance_round(game: Game, cheat: bool) -> None:
     game.player.skip = False
     game.dealer.skip = False
     game.next_round()
+    debug.log(
+        "tutorial reload stage=%s round=%s/%s chamber=%s",
+        game.stage_no,
+        game.round_no,
+        game.total_rounds,
+        game.chamber,
+    )
+
+    # 第一关第二轮装弹：原作到这一轮才把“隐藏顺序”那句话说完
+    if game.stage_no == 1 and game.round_no == 2 and not game.flags.get("seen_hidden_sequence"):
+        game.flags["seen_hidden_sequence"] = True
+        ui.tyPrint(LANG_DEALER_HIDDEN_SEQUENCE)
+        ui.pause(2.5)
 
     count = int(game.stage["items"])
     got = game.give_items(game.player, count)

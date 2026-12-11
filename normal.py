@@ -9,6 +9,7 @@ from __future__ import annotations
 import random
 
 import battle
+import debug
 import gameConfig
 import ui
 from core import Game
@@ -53,6 +54,14 @@ def normalGameMainThread() -> None:
 # ---------------------------------------------------------------------------
 
 def _announce_round(game: Game, info: dict, cheat: bool) -> None:
+    debug.log(
+        "free round=%s/%s health=%s chamber=%s player_items=%s",
+        game.round_no,
+        game.total_round,
+        info["health"],
+        game.chamber,
+        info["player_items"],
+    )
     ui.clear(gameConfig.debugMode)
     ui.tyPrint(
         f"{LANG_ROUND_THIS_ATHEAD}{game.round_no}{LANG_ROUND_THIS_ATTAIL}"
@@ -85,6 +94,12 @@ def _reload(game: Game, cheat: bool) -> None:
     game.player.skip = False
     game.dealer.skip = False
     info = game.reload_free_round()
+    debug.log(
+        "free reload round=%s chamber=%s player_items=%s",
+        game.round_no,
+        game.chamber,
+        info["player_items"],
+    )
 
     ui.tyPrint(f"{LANG_ITEM_ATHEAD}{cText(info['item_count'], 'yellow')}{LANG_ITEM_ATTAIL}")
     for item in info["player_items"]:
