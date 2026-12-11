@@ -11,8 +11,13 @@ import random
 import debug
 import gameConfig
 import ui
-from core import LIVE, Game
+from core import ITEM_EMOJI, LIVE, Game
 from lang import *
+
+
+class ReturnToMenu(Exception):
+    """玩家在对局中途主动选择返回主菜单时抛出。"""
+
 
 RAP_TEXT = {
     "expiredMedicine": LANG_DEALER_RAP_EXPIREDMEDICINE,
@@ -26,28 +31,44 @@ RAP_TEXT = {
 }
 
 
+def ask_yes_no(prompt: str = ">>> ") -> bool:
+    """统一的是/否确认：1/y 表示是，0/n 表示否。"""
+    print(f"1) {LANG_PLAYER_CONTINUE_YES}\n0) {LANG_PLAYER_CONTINUE_NO}")
+    while True:
+        raw = ui.ask(prompt).strip().lower()
+        if raw in ("1", "y", "yes"):
+            return True
+        if raw in ("0", "n", "no"):
+            return False
+        ui.tyPrint(LANG_INVALID_CHOICE)
+
+
 # ---------------------------------------------------------------------------
 # 开局
 # ---------------------------------------------------------------------------
 
 def sign_waiver() -> str:
     ui.tyPrint(LANG_ASK_SIGN_WAIVER)
-    ui.pause(1.0)
+    ui.pause(0.8)
     while True:
         name = ui.ask(LANG_SIGN_WAIVER_EXPLANATION).strip()
         if not 1 <= len(name) <= 6:
+            ui.tyPrint(LANG_SIGN_WAIVER_INVALID_LEN)
             continue
-        if not name.encode("utf-8").isalpha():
+        if not (name.isascii() and name.isalpha()):
+            ui.tyPrint(LANG_SIGN_WAIVER_INVALID_CHAR)
             continue
         name = name.upper()
         # 你怎么能是上帝和恶魔呢？
         if name in ("GOD", "DEALER", "SATAN"):
+            ui.tyPrint(LANG_SIGN_WAIVER_FORBIDDEN)
             continue
         return name
 
 
 def say_hello(name: str) -> None:
-    # 彩蛋
+    # 每次开局先恢复配置默认速度，防止上一局彩蛋（FOLIVO / HURRY）污染本局
+    ui.reset_speed()
     if name == "FOLIVO":
         # 树懒都很慢
         ui.set_speed(5)
@@ -64,37 +85,38 @@ def say_hello(name: str) -> None:
     else:
         ui.tyPrint(f"{LANG_SAY_HELLO_ATHEAD}{cText(name, 'yellow')}{LANG_SAY_HELLO_ATTAIL}")
 
-    # 先欢迎，停两秒，再让玩家坐下
-    ui.pause(2.0)
+    ui.pause(1.8)
     ui.tyPrint(LANG_TAKE_SEAT)
     ui.pause(1.0)
 
 
 def show_chamber(game: Game, cheat: bool) -> None:
-    """展示弹夹（界面会打乱顺序，除非彩蛋）。"""
+    """展示弹夹（界面会打乱顺序，除非彩蛋）；按回车继续，避免走神漏看。"""
     debug.log(
         "chamber=%s live=%s blank=%s", game.chamber, game.remaining_live, game.remaining_blank
     )
     ui.desk(game, show_bullet=True, cheat=cheat)
     ui.tyPrint(
         f"{LANG_BULLET_SHOW_LIVE_ATHEAD}{cText(game.remaining_live, 'red')}"
-        f"{LANG_BULLET_SHOW_LIVE_ATTAIL} "
+        f"{LANG_BULLET_SHOW_LIVE_ATTAIL}  "
         f"{LANG_BULLET_SHOW_BLANK_ATHEAD}{cText(game.remaining_blank, 'cyan')}"
         f"{LANG_BULLET_SHOW_BLANK_ATTAIL}"
     )
-    ui.pause(3.0)
-    ui.clear(gameConfig.debugMode)
-
-
-def _blackout(seconds: float = 2.5) -> None:
-    """玩家受伤时的黑屏演出：先清屏、静默几秒，再让玩家看到扣血。
-
-    原版中弹后画面会直接黑掉，再被起搏器电醒；这里用“清屏 + 静默”
-    还原那种断片感。这段演出刻意不受 debugMode 影响——即使开着 debug
-    也要先黑屏，否则扣血就只是挤在一堆日志里的普通一行。
-    """
+    ui.wait_enter()
     ui.clear()
-    ui.pause(seconds)
+
+
+def _self_hit_clear() -> None:
+    """玩家自己中枪或吃过期药扣血时的即时清屏演出。
+
+    在结果台词出现的一瞬间清屏，制造突发断片冲击；
+    仅用于玩家中弹与玩家吃过期药扣血，其他情况不调用。
+    开启 debugMode 时不清空历史日志，改为输出分隔线提示。
+    """
+    if gameConfig.debugMode:
+        print("\n--- [SELF HIT / CLEAR] ---\n")
+        return
+    ui.clear(False)
 
 
 # ---------------------------------------------------------------------------
@@ -104,134 +126,210 @@ def _blackout(seconds: float = 2.5) -> None:
 def player_turn(game: Game, cheat: bool) -> None:
     player = game.player
 
-    ui.clear(gameConfig.debugMode)
-    ui.desk(game, player_turn=True)
-    if player.skip:
+    if player.consume_skip():
+        ui.clear()
+        ui.desk(game, player_turn=True)
         ui.tyPrint(LANG_PLAYER_BEEN_SKIP)
-        ui.pause(1.0)
-        player.skip = False
+        ui.pause(1.2)
         return
 
     while True:
         if not game.chamber or game.over:
+            player.finish_turn()
             return
 
-        ui.clear(gameConfig.debugMode)
+        ui.clear()
         ui.desk(game, player_turn=True)
         choice = ui.ask(LANG_PLAYER_SELECT_ITEM_OR_SHOOT).strip()
+        lower = choice.lower()
 
         if choice.isdigit():
             _player_use_item(game, int(choice))
             continue
 
-        if choice == "+":
+        if lower in ("+", "s"):
             if _player_shoot(game):
                 continue  # 打自己空包弹，继续行动
+            player.finish_turn()
             return
+
+        if lower in ("?", "h", "help"):
+            _show_item_help(game)
+            continue
+
+        if lower in ("q", "quit"):
+            ui.tyPrint(LANG_CONFIRM_QUIT_GAME)
+            if ask_yes_no():
+                raise ReturnToMenu()
+            continue
+
+        if choice:
+            ui.tyPrint(LANG_INVALID_CHOICE)
+            ui.pause(0.8)
+
+
+def _show_item_help(game: Game) -> None:
+    """查看场上双方当前道具的名称与效果说明。"""
+    ui.clear()
+    print(cText(LANG_PLAYER_HELP_TITLE, "cyan"))
+    print("")
+    print(cText(LANG_PLAYER_HELP_DEALER_ITEMS, "yellow"))
+    if game.dealer.inventory:
+        for i, item in enumerate(game.dealer.inventory):
+            emoji = ITEM_EMOJI.get(item, "❓")
+            print(f"  {i}) {emoji} {cText(ui.item_name(item), 'yellow')} - {ui.item_explanation(item)}")
+    else:
+        print(f"  {LANG_PLAYER_HELP_NONE}")
+
+    print("")
+    print(cText(LANG_PLAYER_HELP_PLAYER_ITEMS, "green"))
+    if game.player.inventory:
+        for i, item in enumerate(game.player.inventory):
+            emoji = ITEM_EMOJI.get(item, "❓")
+            print(f"  {i}) {emoji} {cText(ui.item_name(item), 'yellow')} - {ui.item_explanation(item)}")
+    else:
+        print(f"  {LANG_PLAYER_HELP_NONE}")
+
+    print("")
+    ui.wait_enter()
 
 
 def _player_use_item(game: Game, index: int) -> None:
     player = game.player
     if not 0 <= index < len(player.inventory):
+        ui.tyPrint(LANG_INVALID_CHOICE)
+        ui.pause(0.8)
         return
 
     item = player.inventory[index]
     ui.tyPrint(f"{cText(ui.item_name(item), 'yellow')}：{ui.item_explanation(item)}")
-    ui.pause(1.0)
-    print(f"0){LANG_PLAYER_SELECT_NO}\n1){LANG_PLAYER_SELECT_YES}")
-    if ui.ask().strip() != "1":
+    ui.pause(0.5)
+    print(f"1) {LANG_PLAYER_SELECT_YES}\n0) {LANG_PLAYER_SELECT_NO}")
+    confirm = ui.ask(">>> ").strip().lower()
+    if confirm not in ("1", "y", "yes"):
+        return
+
+    # 肾上腺素特殊处理：先校验是否有合法可抢目标，并在选定目标后才消耗，避免无目标白扣或无法反悔
+    if item == "adrenaline":
+        check = game.check_adrenaline(player)
+        if not check.ok:
+            debug.log("player adrenaline blocked reason=%s", check.reason)
+            _narrate_player_use(game, check)
+            return
+        _player_adrenaline(game, index)
         return
 
     result = game.use_item(player, index)
     debug.log(
-        "player uses %s ok=%s consumed=%s value=%s offset=%s reason=%s",
+        "player uses %s ok=%s consumed=%s value=%s offset=%s reason=%s wire_cut=%s",
         result.item,
         result.ok,
         result.consumed,
         result.value,
         result.offset,
         result.reason or "-",
+        result.wire_cut,
     )
     _narrate_player_use(game, result)
 
-    if result.item == "adrenaline" and result.ok:
-        _player_adrenaline(game)
-
 
 def _player_shoot(game: Game) -> bool:
-    """玩家开枪；返回 True 表示打自己空包弹后可以继续行动。"""
-    ui.tyPrint(LANG_AGAIN_IF_SHOT_SELF_BLANK)
+    """玩家开枪（举枪即落子无悔，不可取消）；返回 True 表示空包弹打自己后可继续行动。"""
+    if not game.flags.get("seen_self_blank_tip"):
+        game.flags["seen_self_blank_tip"] = True
+        ui.tyPrint(LANG_AGAIN_IF_SHOT_SELF_BLANK)
+
     ui.tyPrint(LANG_PLAYER_AIM_TARGET)
-    ui.pause(0.8)
-    print(f"0){LANG_DEALER}\n1){LANG_SELF}")
+    ui.pause(0.5)
+    print(f"0) {LANG_DEALER}\n1) {LANG_SELF}")
 
     while True:
         raw = ui.ask(LANG_PLAYER_AIM_INPUT).strip()
         if raw not in ("0", "1"):
+            if raw:
+                ui.tyPrint(LANG_INVALID_CHOICE)
             continue
 
         target = "dealer" if raw == "0" else "player"
         ui.tyPrint(
             LANG_PLAYER_AIM_TARGET_DEALER if target == "dealer" else LANG_PLAYER_AIM_TARGET_SELF
         )
-        # 举枪之后先停一下，别让人刚选完就听到枪响
+        # 举枪之后先停一下，制造扳机前的紧张停顿
         ui.pause(random.uniform(2.0, 4.0))
 
         bullet, damage, cut = game.shoot("player", target)
-        debug.log("player shoot target=%s bullet=%s damage=%s cut=%s chamber=%s",
-                  target, bullet, damage, cut, game.chamber)
+        debug.log(
+            "player shoot target=%s bullet=%s damage=%s cut=%s chamber=%s",
+            target,
+            bullet,
+            damage,
+            cut,
+            game.chamber,
+        )
 
         if bullet == LIVE:
-            ui.tyPrint(LANG_SOUND_BOOM)
-            ui.pause(1.0)
-            ui.tyPrint(LANG_PLAYER_SHOOT_LIVE)
-            ui.pause(1.0)
-            if target == "dealer":
-                if cut:
-                    ui.tyPrint(LANG_WIRE_CUT)
-                ui.tyPrint(
-                    f"{LANG_DAMAGE_DEALER_ATHEAD}{cText(damage, 'red')}{LANG_DAMAGE_DEALER_ATTAIL}"
-                )
-            else:
-                # 玩家自己中弹：清屏黑一下，再显示扣血（庄家不需要这个演出）
-                _blackout()
+            if target == "player":
+                # 玩家自己中枪：在结果台词出现的一瞬间清屏！
+                _self_hit_clear()
+                ui.tyPrint(LANG_SOUND_BOOM)
+                ui.pause(0.8)
+                ui.tyPrint(LANG_PLAYER_SHOOT_LIVE)
+                ui.pause(1.0)
                 ui.tyPrint(
                     f"{LANG_DAMAGE_PLAYER_ATHEAD}{cText(damage, 'red')}{LANG_DAMAGE_PLAYER_ATTAIL}"
                 )
                 if cut:
                     ui.tyPrint(LANG_WIRE_CUT)
-            ui.pause(2.5)
+                ui.pause(2.5)
+                return False
+
+            ui.tyPrint(LANG_SOUND_BOOM)
+            ui.pause(0.8)
+            ui.tyPrint(LANG_PLAYER_SHOOT_LIVE)
+            ui.pause(0.8)
+            if cut:
+                ui.tyPrint(LANG_WIRE_CUT)
+            ui.tyPrint(
+                f"{LANG_DAMAGE_DEALER_ATHEAD}{cText(damage, 'red')}{LANG_DAMAGE_DEALER_ATTAIL}"
+            )
+            ui.pause(2.0)
             return False
 
         ui.tyPrint(LANG_SOUND_CLINK)
-        ui.pause(1.0)
+        ui.pause(0.8)
         ui.tyPrint(LANG_PLAYER_SHOOT_BLANK)
-        ui.pause(3.0)
+        ui.pause(2.0)
         return target == "player"
 
 
-def _player_adrenaline(game: Game) -> None:
+def _player_adrenaline(game: Game, adrenaline_index: int) -> None:
     dealer = game.dealer
-    if not dealer.inventory:
-        ui.tyPrint(LANG_PLAYER_ADRENALINE_FAIL_NOT_ITEM)
-        return
+    player = game.player
+
+    print("")
+    print(cText(LANG_PLAYER_HELP_DEALER_ITEMS, "yellow"))
+    for i, it in enumerate(dealer.inventory):
+        emoji = ITEM_EMOJI.get(it, "❓")
+        print(f"  {i}) {emoji} {cText(ui.item_name(it), 'yellow')}")
 
     while True:
         raw = ui.ask(LANG_PLAYER_ADRENALINE_SELECT_ITEM).strip()
         if raw == "":
-            return  # 放弃使用
+            return  # 取消返回，不消耗肾上腺素
         if not raw.isdigit():
+            ui.tyPrint(LANG_INVALID_CHOICE)
             continue
 
         index = int(raw)
         if not 0 <= index < len(dealer.inventory):
+            ui.tyPrint(LANG_INVALID_CHOICE)
             continue
 
         item = dealer.inventory[index]
         if item == "adrenaline":
             ui.tyPrint(LANG_PLAYER_ADRENALINE_FAIL_ADRENALINE)
             continue
-        if item == "handcuffs" and dealer.skip:
+        if item == "handcuffs" and not dealer.can_be_cuffed:
             ui.tyPrint(LANG_PLAYER_ADRENALINE_FAIL_HANDCUFFS_REASON, endWithNewLine=False)
             ui.tyPrint(LANG_PLAYER_ADRENALINE_FAIL_HANDCUFFS)
             continue
@@ -240,13 +338,17 @@ def _player_adrenaline(game: Game) -> None:
             ui.tyPrint(LANG_PLAYER_ADRENALINE_FAIL_HANDSAW)
             continue
 
-        game.steal(game.player, dealer, index)
+        # 选中合法目标后再真正消耗肾上腺素并执行偷取与使用
+        player.take(adrenaline_index)
+        ui.tyPrint(LANG_PLAYER_USE_ADRENALINE)
+        ui.pause(1.2)
+        game.steal(player, dealer, index)
         debug.log("player adrenaline steals %s", item)
         ui.tyPrint(
             f"{LANG_PLAYER_RAP_ATHEAD}{cText(ui.item_name(item), 'yellow')}{LANG_PLAYER_RAP_ATTAIL}"
         )
-        ui.pause(2.0)
-        result = game.use_item(game.player, -1)
+        ui.pause(1.5)
+        result = game.use_item(player, -1)
         _narrate_player_use(game, result)
         return
 
@@ -258,83 +360,95 @@ def _narrate_player_use(game: Game, result) -> None:
     if item == "handSaw":
         if not result.ok:
             ui.tyPrint(LANG_PLAYER_HAD_USE_HANDSAW)
-            ui.pause(2.0)
+            ui.pause(1.8)
         else:
             ui.tyPrint(LANG_PLAYER_USE_HANDSAW)
-            ui.pause(1.0)
+            ui.pause(0.8)
             ui.tyPrint(LANG_PLAYER_USE_HANDSAW_EXPLANATION)
-            ui.pause(3.0)
+            ui.pause(2.0)
 
     elif item == "magnifyingGlass":
         ui.tyPrint(LANG_PLAYER_USE_MAGNIFYINGGLASS)
         if not result.ok:
             ui.tyPrint(LANG_HOW_UNFORTUNATE_RED)
-            ui.pause(2.0)
+            ui.pause(1.8)
         else:
-            ui.pause(2.0)
+            ui.pause(1.5)
             ui.tyPrint(LANG_PLAYER_USE_MAGNIFYINGGLASS_EXPLANATION_1)
-            ui.pause(1.0)
+            ui.pause(0.8)
             ui.tyPrint(LANG_PLAYER_USE_MAGNIFYINGGLASS_EXPLANATION_2)
-            ui.pause(random.uniform(2.0, 4.0))
+            ui.pause(random.uniform(1.5, 3.0))
             ui.tyPrint(LANG_BULLET_LIVE if result.value == LIVE else LANG_BULLET_BLANK)
-            ui.pause(3.0)
+            ui.pause(2.5)
 
     elif item == "handcuffs":
         if not result.ok:
-            ui.tyPrint(LANG_PLAYER_HANDCUFFS_FAIL_SKIPPED)
-            ui.pause(2.0)
+            if result.reason == "targetImmune":
+                ui.tyPrint(LANG_PLAYER_HANDCUFFS_FAIL_IMMUNE)
+            else:
+                ui.tyPrint(LANG_PLAYER_HANDCUFFS_FAIL_SKIPPED)
+            ui.pause(1.8)
         else:
             ui.tyPrint(LANG_PLAYER_USE_HANDCUFFS)
-            ui.pause(1.0)
+            ui.pause(0.8)
             ui.tyPrint(LANG_PLAYER_USE_HANDCUFFS_EXPLANATION)
-            ui.pause(3.0)
+            ui.pause(2.0)
 
     elif item == "cigarette":
         ui.tyPrint(LANG_PLAYER_USE_CIGARETTE)
         ui.pause(1.0)
         if player.no_heal:
             ui.tyPrint(LANG_NO_HEAL)
+        elif result.value == 0:
+            ui.tyPrint(LANG_PLAYER_USE_CIGARETTE_FULL)
         else:
             ui.tyPrint(LANG_PLAYER_USE_CIGARETTE_EXPLANATION)
-        ui.pause(3.0)
+        ui.pause(2.0)
 
     elif item == "beer":
         ui.tyPrint(LANG_PLAYER_USE_BEER)
-        ui.pause(2.0)
+        ui.pause(1.5)
         ui.tyPrint(LANG_PLAYER_USE_BEER_EXPLANATION)
-        ui.pause(random.uniform(2.0, 4.0))
+        ui.pause(random.uniform(1.5, 3.0))
         ui.tyPrint(LANG_BULLET_LIVE if result.value == LIVE else LANG_BULLET_BLANK)
-        ui.pause(2.5)
+        ui.pause(2.0)
 
     elif item == "phone":
         ui.tyPrint(LANG_PLAYER_USE_PHONE)
-        ui.pause(2.0)
+        ui.pause(1.5)
         if result.offset < 0:
             ui.tyPrint(LANG_HOW_UNFORTUNATE_RED)
-            ui.pause(2.0)
+            ui.pause(1.8)
         else:
             ui.tyPrint(
                 f"{LANG_PLAYER_USE_PHONE_EXPLANATION_ATHEAD}{result.offset + 1}"
                 f"{LANG_PLAYER_USE_PHONE_EXPLANATION_ATTAIL}",
                 endWithNewLine=False,
             )
-            ui.pause(random.uniform(2.0, 4.0))
+            ui.pause(random.uniform(1.5, 3.0))
             ui.tyPrint(LANG_BULLET_LIVE if result.value == LIVE else LANG_BULLET_BLANK)
-            ui.pause(3.0)
+            ui.pause(2.5)
 
     elif item == "adrenaline":
-        ui.tyPrint(LANG_PLAYER_USE_ADRENALINE)
-        ui.pause(2.0)
+        if not result.ok:
+            if result.reason == "noStealableItems":
+                ui.tyPrint(LANG_PLAYER_ADRENALINE_FAIL_NO_STEALABLE)
+            else:
+                ui.tyPrint(LANG_PLAYER_ADRENALINE_FAIL_NOT_ITEM)
+            ui.pause(2.0)
+        else:
+            ui.tyPrint(LANG_PLAYER_USE_ADRENALINE)
+            ui.pause(1.5)
 
     elif item == "inverter":
         ui.tyPrint(LANG_PLAYER_USE_INVERTER)
-        ui.pause(2.0)
+        ui.pause(1.5)
         ui.tyPrint(LANG_PLAYER_USE_INVERTER_EXPLANATION)
-        ui.pause(2.5)
+        ui.pause(2.0)
 
     elif item == "expiredMedicine":
         ui.tyPrint(LANG_PLAYER_USE_EXPIREDMEDICINE)
-        ui.pause(2.0)
+        ui.pause(1.8)
         if result.reason == "noHeal":
             ui.tyPrint(LANG_NO_HEAL)
             ui.pause(2.0)
@@ -344,16 +458,18 @@ def _narrate_player_use(game: Game, result) -> None:
                 f"{cText(result.value, 'green')}"
                 f"{LANG_PLAYER_USE_EXPIREDMEDICINE_EXPLANATION_SUCCESS_ATTAIL}"
             )
-            ui.pause(3.0)
+            ui.pause(2.5)
         else:
-            # 吃过期药品扣血：和中弹一样先黑屏，再让玩家看到扣了多少
-            _blackout()
+            # 玩家吃过期药品扣血：在结果台词出现的一瞬间清屏！
+            _self_hit_clear()
             ui.tyPrint(
                 f"{LANG_PLAYER_USE_EXPIREDMEDICINE_EXPLANATION_FAIL_ATHEAD}"
                 f"{cText(abs(result.value), 'red')}"
                 f"{LANG_PLAYER_USE_EXPIREDMEDICINE_EXPLANATION_FAIL_ATTAIL}"
             )
-            ui.pause(3.0)
+            if result.wire_cut:
+                ui.tyPrint(LANG_WIRE_CUT)
+            ui.pause(2.5)
 
 
 # ---------------------------------------------------------------------------
@@ -362,20 +478,22 @@ def _narrate_player_use(game: Game, result) -> None:
 
 def dealer_turn(game: Game) -> None:
     dealer = game.dealer
-    if dealer.skip:
+    if dealer.consume_skip():
+        ui.clear()
+        ui.desk(game, player_turn=False)
         ui.tyPrint(LANG_DEALER_BEEN_SKIP)
-        ui.pause(1.0)
-        dealer.skip = False
+        ui.pause(1.2)
         return
 
-    ui.clear(gameConfig.debugMode)
-    ui.desk(game, player_turn=False)
-    # 让对方回合的桌面停一下，别刚画完就开枪
-    ui.pause(1.5)
-
-    for _ in range(40):  # 防御性上限，避免 AI 逻辑出错时卡死
+    for step in range(40):  # 防御性上限，避免 AI 逻辑出错时卡死
         if not game.chamber or game.over:
+            dealer.finish_turn()
             return
+
+        # 每步刷新桌面，让玩家实时看到庄家用道具/连动后的血量、双倍伤害与背包变化
+        ui.clear()
+        ui.desk(game, player_turn=False)
+        ui.pause(1.2 if step == 0 else 0.6)
 
         action = game.brain.next_action(game, dealer, game.player)
         debug.log(
@@ -388,9 +506,12 @@ def dealer_turn(game: Game) -> None:
         if action.kind == "shoot":
             if _dealer_shoot(game, action.target):
                 continue  # 空包弹打自己，继续行动
+            dealer.finish_turn()
             return
 
         _dealer_act(game, action)
+
+    dealer.finish_turn()
 
 
 def _dealer_act(game: Game, action) -> None:
@@ -402,13 +523,14 @@ def _dealer_act(game: Game, action) -> None:
         index = dealer.inventory.index(action.item)
         result = game.use_item(dealer, index)
         debug.log(
-            "dealer uses %s ok=%s consumed=%s value=%s offset=%s reason=%s",
+            "dealer uses %s ok=%s consumed=%s value=%s offset=%s reason=%s wire_cut=%s",
             result.item,
             result.ok,
             result.consumed,
             result.value,
             result.offset,
             result.reason or "-",
+            result.wire_cut,
         )
         _narrate_dealer_use(result)
         return
@@ -419,11 +541,10 @@ def _dealer_act(game: Game, action) -> None:
         debug.log("dealer adrenaline steals %s", action.item)
         dealer.take(dealer.inventory.index("adrenaline"))
         ui.tyPrint(LANG_DEALER_USE_ADRENALINE)
-        # 抢到手 → 停一下 → 再播报使用，别让两句台词糊在一起
-        ui.pause(2.0)
+        ui.pause(1.5)
         game.steal(dealer, game.player, game.player.inventory.index(action.item))
         ui.tyPrint(RAP_TEXT.get(action.item, ""))
-        ui.pause(2.0)
+        ui.pause(1.5)
         result = game.use_item(dealer, -1)
         _narrate_dealer_use(result)
 
@@ -432,39 +553,51 @@ def _dealer_shoot(game: Game, target: str) -> bool:
     """庄家开枪；返回 True 表示空包弹打自己后可以继续行动。"""
     ui.tyPrint(LANG_DEALER_RAISE_GUN)
     ui.tyPrint(LANG_DEALER_AIM_YOU if target == "player" else LANG_DEALER_AIM_SELF)
-    # 庄家举枪后也留出心跳的时间
+    # 庄家举枪后留出心跳停顿
     ui.pause(random.uniform(2.0, 4.0))
 
     bullet, damage, cut = game.shoot("dealer", target)
-    debug.log("dealer shoot target=%s bullet=%s damage=%s cut=%s chamber=%s",
-              target, bullet, damage, cut, game.chamber)
+    debug.log(
+        "dealer shoot target=%s bullet=%s damage=%s cut=%s chamber=%s",
+        target,
+        bullet,
+        damage,
+        cut,
+        game.chamber,
+    )
 
     if bullet == LIVE:
-        ui.tyPrint(LANG_SOUND_BOOM)
-        ui.pause(1.0)
-        ui.tyPrint(LANG_DEALER_SHOOT_LIVE)
-        ui.pause(1.0)
         if target == "player":
-            # 玩家中弹：清屏黑一下，再显示扣血
-            _blackout()
+            # 玩家自己中枪：停顿后清屏，紧接着就是枪响与扣血结果！
+            _self_hit_clear()
+            ui.tyPrint(LANG_SOUND_BOOM)
+            ui.pause(0.8)
+            ui.tyPrint(LANG_DEALER_SHOOT_LIVE)
+            ui.pause(1.0)
             ui.tyPrint(
                 f"{LANG_DAMAGE_PLAYER_ATHEAD}{cText(damage, 'red')}{LANG_DAMAGE_PLAYER_ATTAIL}"
             )
             if cut:
                 ui.tyPrint(LANG_WIRE_CUT)
-        else:
-            if cut:
-                ui.tyPrint(LANG_WIRE_CUT)
-            ui.tyPrint(
-                f"{LANG_DAMAGE_DEALER_ATHEAD}{cText(damage, 'red')}{LANG_DAMAGE_DEALER_ATTAIL}"
-            )
-        ui.pause(2.5)
+            ui.pause(2.5)
+            return False
+
+        ui.tyPrint(LANG_SOUND_BOOM)
+        ui.pause(0.8)
+        ui.tyPrint(LANG_DEALER_SHOOT_LIVE)
+        ui.pause(0.8)
+        if cut:
+            ui.tyPrint(LANG_WIRE_CUT)
+        ui.tyPrint(
+            f"{LANG_DAMAGE_DEALER_ATHEAD}{cText(damage, 'red')}{LANG_DAMAGE_DEALER_ATTAIL}"
+        )
+        ui.pause(2.0)
         return False
 
     ui.tyPrint(LANG_SOUND_CLINK)
-    ui.pause(1.0)
+    ui.pause(0.8)
     ui.tyPrint(LANG_DEALER_SHOOT_BLANK)
-    ui.pause(3.0)
+    ui.pause(2.0)
     return target == "dealer"
 
 
@@ -473,49 +606,51 @@ def _narrate_dealer_use(result) -> None:
 
     if item == "handSaw":
         ui.tyPrint(LANG_DEALER_USE_HANDSAW)
-        ui.pause(2.0)
+        ui.pause(1.8)
     elif item == "magnifyingGlass":
         ui.tyPrint(LANG_DEALER_USE_MAGNIFYINGGLASS)
-        ui.pause(2.0)
+        ui.pause(1.8)
         if result.ok:
             ui.tyPrint(LANG_DEALER_VERY_INTERSTING)
-            ui.pause(2.0)
+            ui.pause(1.8)
     elif item == "handcuffs":
         ui.tyPrint(LANG_DEALER_USE_HANDCUFFS)
-        ui.pause(2.0)
+        ui.pause(1.5)
         ui.tyPrint(LANG_DEALER_USE_HANDCUFFS_EXPLANATION)
-        ui.pause(2.0)
+        ui.pause(1.8)
     elif item == "cigarette":
         ui.tyPrint(LANG_DEALER_USE_CIGARETTE)
+        ui.pause(1.5)
+        if result.value > 0:
+            ui.tyPrint(LANG_DEALER_USE_CIGARETTE_HEAL)
+        else:
+            ui.tyPrint(LANG_DEALER_USE_CIGARETTE_NOTHING)
         ui.pause(2.0)
-        if result.value == 0:
-            ui.tyPrint(LANG_NO_HEAL)
-            ui.pause(2.0)
     elif item == "beer":
         ui.tyPrint(LANG_DEALER_USE_BEER)
-        ui.pause(2.0)
+        ui.pause(1.5)
         ui.tyPrint(
             LANG_DEALER_USE_BEER_IS_LIVE if result.value == LIVE else LANG_DEALER_USE_BEER_IS_BLANK
         )
-        ui.pause(2.0)
+        ui.pause(1.8)
     elif item == "phone":
         ui.tyPrint(LANG_DEALER_USE_PHONE)
-        ui.pause(2.0)
+        ui.pause(1.8)
     elif item == "inverter":
         ui.tyPrint(LANG_DEALER_USE_INVERTER)
-        ui.pause(2.0)
+        ui.pause(1.8)
     elif item == "expiredMedicine":
         ui.tyPrint(LANG_DEALER_USE_EXPIREDMEDICINE)
-        ui.pause(2.0)
+        ui.pause(1.8)
         if result.reason == "noHeal":
             ui.tyPrint(LANG_NO_HEAL)
-            ui.pause(2.0)
+            ui.pause(1.8)
         elif result.reason == "success":
             ui.tyPrint(
                 f"{LANG_DEALER_USE_EXPIREDMEDICINE_SUCCESS_ATHEAD}{cText(result.value, 'green')}"
                 f"{LANG_DEALER_USE_EXPIREDMEDICINE_SUCCESS_ATTAIL}"
             )
-            ui.pause(2.0)
+            ui.pause(1.8)
         else:
             ui.tyPrint(LANG_DEALER_USE_EXPIREDMEDICINE_FAIL)
             ui.pause(1.0)
@@ -523,7 +658,9 @@ def _narrate_dealer_use(result) -> None:
                 f"{LANG_DEALER_USE_EXPIREDMEDICINE_FAIL_ATHEAD}{cText(abs(result.value), 'red')}"
                 f"{LANG_DEALER_USE_EXPIREDMEDICINE_FAIL_ATTAIL}"
             )
-            ui.pause(2.0)
+            if result.wire_cut:
+                ui.tyPrint(LANG_WIRE_CUT)
+            ui.pause(1.8)
     elif item == "adrenaline":
         ui.tyPrint(LANG_DEALER_USE_ADRENALINE)
-        ui.pause(2.0)
+        ui.pause(1.5)

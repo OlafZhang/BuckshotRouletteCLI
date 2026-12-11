@@ -1,4 +1,4 @@
-"""教程模式：原版 Story Mode 三关。
+"""教程模式：原版 Story Mode 三关（不吃药，经典 5 种道具）。
 
 第一关就是教学关（2 血、无道具），前两关死亡会被医生救回并重试本关，
 第三关剪线后真死。关卡配表在 core.STAGES。
@@ -10,7 +10,6 @@ import random
 
 import battle
 import debug
-import gameConfig
 import ui
 from core import Game
 from lang import *
@@ -37,24 +36,27 @@ def tutorialMainThread() -> None:
 
     game = Game(rng=random.Random(), mode="tutorial")
 
-    for stage_no in range(1, game.total_stages + 1):
-        while True:
-            info = game.start_stage(stage_no)
-            _announce_stage(game, info, cheat)
+    try:
+        for stage_no in range(1, game.total_stages + 1):
+            while True:
+                info = game.start_stage(stage_no)
+                _announce_stage(game, info, cheat)
 
-            if _battle(game, cheat):
-                _stage_clear(name)
-                break
+                if _battle(game, cheat):
+                    _stage_clear(name)
+                    break
 
-            # 玩家死亡
-            if stage_no < game.total_stages:
-                _doctor_revive()
-                continue  # 重试本关
+                # 玩家死亡
+                if stage_no < game.total_stages:
+                    _doctor_revive()
+                    continue  # 重试本关
 
-            _true_death()
-            return
+                _true_death()
+                return
 
-    _all_clear()
+        _all_clear()
+    except battle.ReturnToMenu:
+        return
 
 
 # ---------------------------------------------------------------------------
@@ -72,9 +74,9 @@ def _announce_stage(game: Game, info: dict, cheat: bool) -> None:
         game.chamber,
         game.player.inventory,
     )
-    ui.clear(gameConfig.debugMode)
+    ui.clear()
     ui.tyPrint(LANG_STAGE_TITLE.format(stage=game.stage_no, total=game.total_stages))
-    ui.pause(4.0)
+    ui.pause(2.5)
     # 原作里庄家会在每关开头说一两句，位置在发道具/装弹之前
     _play_stage_intro(game)
     ui.tyPrint("⚡" * info["health"])
@@ -88,9 +90,10 @@ def _announce_stage(game: Game, info: dict, cheat: bool) -> None:
                 f"{LANG_ITEM_PLAYER_GET_ATHEAD}{cText(ui.item_name(item), 'yellow')}"
                 f"{LANG_ITEM_PLAYER_GET_ATTAIL}"
             )
-            ui.pause(1.0)
+            ui.pause(0.8)
         if len(info["player_items"]) < info["item_count"]:
             ui.tyPrint(LANG_ITEM_OUT_OF_SPACE)
+        ui.pause(0.8)
     else:
         ui.tyPrint(LANG_NO_ITEMS_THIS_STAGE)
         ui.pause(1.0)
@@ -107,7 +110,7 @@ def _play_stage_intro(game: Game) -> None:
 
     for line in _STAGE_INTROS.get(game.stage_no, ()):
         ui.tyPrint(line)
-        ui.pause(2.5)
+        ui.pause(2.2)
 
 
 def _battle(game: Game, cheat: bool) -> bool:
@@ -131,12 +134,10 @@ def _battle(game: Game, cheat: bool) -> bool:
 
 def _advance_round(game: Game, cheat: bool) -> None:
     """弹夹打空：进入本关下一轮，双方按关卡配置重新抽道具。"""
-    ui.clear(gameConfig.debugMode)
+    ui.clear()
     ui.tyPrint(LANG_BULLET_RELOADING)
-    ui.pause(2.0)
+    ui.pause(1.8)
 
-    game.player.skip = False
-    game.dealer.skip = False
     game.next_round()
     debug.log(
         "tutorial reload stage=%s round=%s/%s chamber=%s",
@@ -150,7 +151,7 @@ def _advance_round(game: Game, cheat: bool) -> None:
     if game.stage_no == 1 and game.round_no == 2 and not game.flags.get("seen_hidden_sequence"):
         game.flags["seen_hidden_sequence"] = True
         ui.tyPrint(LANG_DEALER_HIDDEN_SEQUENCE)
-        ui.pause(2.5)
+        ui.pause(2.2)
 
     count = int(game.stage["items"])
     got = game.give_items(game.player, count)
@@ -166,10 +167,10 @@ def _advance_round(game: Game, cheat: bool) -> None:
                 f"{LANG_ITEM_PLAYER_GET_ATHEAD}{cText(ui.item_name(item), 'yellow')}"
                 f"{LANG_ITEM_PLAYER_GET_ATTAIL}"
             )
-            ui.pause(1.0)
+            ui.pause(0.8)
         if len(got) < count:
             ui.tyPrint(LANG_ITEM_OUT_OF_SPACE)
-        ui.pause(1.0)
+        ui.pause(0.8)
 
     battle.show_chamber(game, cheat)
 
@@ -180,9 +181,7 @@ def _god_waiver(game: Game) -> None:
     按“取出道具”的口吻念完，然后逐字退格擦掉，当没发生过。
     """
     game.flags["seen_god"] = True
-    text = LANG_GOD_WAIVER
-    # tyPrintErase 内部会先按打字机打印，再逐字退格；不用额外再打一遍
-    ui.tyPrintErase(text, sleepTime=0.02, eraseDelay=0.012, hold=2.2)
+    ui.tyPrintErase(LANG_GOD_WAIVER, sleepTime=0.02, eraseDelay=0.012, hold=2.2)
     ui.pause(1.0)
 
 
@@ -193,7 +192,7 @@ def _god_waiver(game: Game) -> None:
 def _doctor_revive() -> None:
     ui.clear()
     ui.tyPrint(LANG_DOCTOR_REVIVE)
-    ui.pause(3.0)
+    ui.pause(2.5)
     ui.tyPrint(LANG_DOCTOR_RETRY)
     ui.pause(2.0)
 
@@ -201,14 +200,15 @@ def _doctor_revive() -> None:
 def _true_death() -> None:
     ui.clear()
     ui.tyPrint(LANG_TRUE_DEATH)
-    ui.pause(3.0)
+    ui.pause(1.5)
+    ui.wait_enter()
     ui.clear()
 
 
 def _stage_clear(name: str) -> None:
     ui.clear()
-    print(f"{name}{LANG_YOU_WIN}")
-    ui.pause(2.5)
+    print(f"{name}{LANG_STAGE_CLEAR}")
+    ui.pause(2.0)
 
 
 def _all_clear() -> None:

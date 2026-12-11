@@ -1,29 +1,38 @@
 """统一的多语言加载入口。
 
-语言文件（language_zhcn.py / language_en.py）只负责放文本、emoji 与
-道具译名，不参与游戏逻辑。本模块根据 gameConfig.LANGUAGE 选出其中一个，
-并把它的所有公开名字导出，其它模块统一 `from lang import *` 即可。
-
-这样做的目的：原来 br.py / gameDispalay.py / normal.py 各自写了一遍
-if LANGUAGE == ... 的三段式，新增语言或改名时容易漏改。现在只有这一处。
+语言文件（language_<locale>.py）只负责放文本与道具译名，不参与游戏逻辑。
+本模块根据 gameConfig.LANGUAGE 动态加载对应的语言包（允许新增任意合法的
+language_<locale>.py，无需手动改白名单），并将公开符号与 cText 统一导出。
 """
 
-import importlib
+from __future__ import annotations
 
+import importlib
+import re
+
+from color import cText
 from gameConfig import LANGUAGE
 
-_SUPPORTED = ("zhcn", "en")
-_locale = LANGUAGE if LANGUAGE in _SUPPORTED else "en"
+_LOCALE_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
-_module = importlib.import_module(f"language_{_locale}")
 
-__all__ = []
+def _load_locale(locale: str):
+    cleaned = str(locale).strip()
+    if _LOCALE_RE.match(cleaned):
+        try:
+            return cleaned, importlib.import_module(f"language_{cleaned}")
+        except ModuleNotFoundError:
+            pass
+    print(f"Unsupported language '{locale}', falling back to 'en'.")
+    return "en", importlib.import_module("language_en")
+
+
+_locale, _module = _load_locale(LANGUAGE)
+
+__all__ = ["cText"]
 for _name, _value in list(vars(_module).items()):
     if _name.startswith("_"):
         continue
     globals()[_name] = _value
-    __all__.append(_name)
-
-# 语言代码写错时不静默：退回英文并提示一次。
-if _locale != LANGUAGE:
-    print(f"Unsupported language '{LANGUAGE}', falling back to 'en'.")
+    if _name not in __all__:
+        __all__.append(_name)

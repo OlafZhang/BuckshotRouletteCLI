@@ -2,13 +2,13 @@
 
 这个模块不打印任何东西，也不读取输入，只做三件事：
 
-* Actor       —— 参战者（生命值、道具、是否被跳过）
+* Actor       —— 参战者（生命值、道具、是否被跳过/手铐免疫、是否剪线禁疗）
 * Game        —— 一局游戏的全部状态（弹夹、增伤、上一颗子弹、装填、发道具）
 * DealerBrain —— 庄家 AI，只返回“想做什么”，由界面层执行并播报
 
 关卡结构照原版 Story Mode：三关连续，每关有固定的“轮次表”
-（子弹数量固定、顺序随机），第一关就是教学关，不分配道具。
-配表来自社区还原源码 main.tscn 里的 RoundClass 资源。
+（子弹数量固定、顺序随机），第一关就是教学关，不分配道具；
+教程模式（不吃药）只抽 5 种经典道具，普通模式（吃药）包含全部 9 种道具。
 """
 
 from __future__ import annotations
@@ -53,6 +53,16 @@ STAGES = (
     },
 )
 
+# 教程模式（不吃药）：原作 Story Mode 经典 5 件道具
+BASIC_ITEM_KEYS = (
+    "handSaw",
+    "magnifyingGlass",
+    "handcuffs",
+    "cigarette",
+    "beer",
+)
+
+# 普通模式（吃药）：全部 9 件道具
 ITEM_KEYS = (
     "handSaw",
     "magnifyingGlass",
@@ -68,14 +78,57 @@ ITEM_KEYS = (
 ITEM_EMOJI = {
     "handSaw": "🔪",
     "magnifyingGlass": "🔍",
-    "handcuffs": "⛓️‍💥",
+    "handcuffs": "⛓️",
     "cigarette": "🚬",
     "beer": "🍺",
     "phone": "📱",
     "adrenaline": "💉",
-    "inverter": "🔄️",
+    "inverter": "🔄",
     "expiredMedicine": "💊",
 }
+
+_DEFAULT_BULLET_LIST: tuple[tuple[int, int], ...] = (
+    (3, 2),
+    (1, 1),
+    (4, 4),
+    (2, 3),
+    (1, 3),
+    (2, 4),
+)
+
+
+def _normalize_range(raw, min_value: int, default: tuple[int, int]) -> tuple[int, int]:
+    """规范化 [low, high] 配置区间，避免用户改错配置后抛异常。"""
+    try:
+        low, high = int(raw[0]), int(raw[1])
+    except (TypeError, ValueError, IndexError):
+        return default
+    if low > high:
+        low, high = high, low
+    low = max(min_value, low)
+    high = max(low, high)
+    return low, high
+
+
+def _normalize_bullet_list(raw) -> tuple[tuple[int, int], ...]:
+    """过滤无效弹夹配置（如 [0, 0] 或负数），保证至少有 1 颗子弹。"""
+    valid: list[tuple[int, int]] = []
+    if isinstance(raw, (list, tuple)):
+        for entry in raw:
+            try:
+                live, blank = int(entry[0]), int(entry[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if live >= 0 and blank >= 0 and (live + blank) > 0:
+                valid.append((live, blank))
+    return tuple(valid) if valid else _DEFAULT_BULLET_LIST
+
+
+def _normalize_total_round(raw) -> int:
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return 3
 
 
 class Actor:
@@ -87,12 +140,18 @@ class Actor:
         self.health = self.max_health
         self.inventory: list[str] = []
         self.skip = False
+        # 刚被手铐跳过一回合后获得免疫，需等自己真正行动一回合后才解除
+        self.cuff_immune = False
         # 第三关剪线后永久禁疗
         self.no_heal = False
 
     @property
     def alive(self) -> bool:
         return self.health > 0
+
+    @property
+    def can_be_cuffed(self) -> bool:
+        return not self.skip and not self.cuff_immune
 
     def heal(self, amount: int) -> int:
         """回复生命值，返回实际回复量（不会超过上限；剪线后固定为 0）。"""
@@ -123,11 +182,29 @@ class Actor:
     def take(self, index: int) -> str:
         return self.inventory.pop(index)
 
+    def consume_skip(self) -> bool:
+        """回合开始检查是否被跳过；若跳过则消耗标记并进入一回合手铐免疫。"""
+        if self.skip:
+            self.skip = False
+            self.cuff_immune = True
+            return True
+        return False
+
+    def finish_turn(self) -> None:
+        """正常行动结束后解除手铐免疫。"""
+        self.cuff_immune = False
+
+    def clear_turn_effects(self) -> None:
+        """重新装弹时清空回合控制状态。"""
+        self.skip = False
+        self.cuff_immune = False
+
     def reset(self, health: int) -> None:
         self.max_health = max(1, health)
         self.health = self.max_health
         self.inventory = []
         self.skip = False
+        self.cuff_immune = False
         self.no_heal = False
 
 
@@ -141,6 +218,7 @@ class UseResult:
     value: int = 0
     offset: int = -1
     reason: str = ""
+    wire_cut: bool = False
 
     @property
     def bullet(self) -> int:
@@ -162,15 +240,18 @@ class DealerBrain:
 
     known 的 key 是“距离当前枪膛里这颗子弹还有几发”（0 表示就是这颗）。
     每次开枪/退膛，所有 key 左移一位；这样不需要维护绝对下标，
-    也就不会出现旧版里退膛后记忆整体错位的问题。
+    也就不会出现退膛后记忆整体错位的问题。
     """
 
     def __init__(self, rng: random.Random | None = None):
         self.rng = rng or random.Random()
         self.known: dict[int, int] = {}
+        # 避免同一发子弹前在没有放大镜时把多部手机一口气全打光
+        self.phone_used_this_shot = False
 
     def reset(self) -> None:
         self.known = {}
+        self.phone_used_this_shot = False
 
     def remember(self, offset: int, bullet: int) -> None:
         if offset >= 0 and bullet in (LIVE, BLANK):
@@ -179,106 +260,143 @@ class DealerBrain:
     def advance(self) -> None:
         """弹夹前进一发：记忆整体左移。"""
         self.known = {k - 1: v for k, v in self.known.items() if k - 1 >= 0}
+        self.phone_used_this_shot = False
 
     def forget(self, offset: int = 0) -> None:
         self.known.pop(offset, None)
 
-    def knows_current(self) -> bool:
+    def known_current(self, game: Game) -> int | None:
+        """返回当前已 100% 确定的子弹类型（来自记忆或残局全实/全空明牌）。"""
+        if 0 in self.known:
+            return self.known[0]
+        if not game.chamber:
+            return None
+        if game.remaining_blank == 0:
+            return LIVE
+        if game.remaining_live == 0:
+            return BLANK
+        return None
+
+    def knows_current(self, game: Game | None = None) -> bool:
+        if game is not None:
+            return self.known_current(game) is not None
         return 0 in self.known
 
     def believe(self, game: Game) -> int:
-        """当前子弹最可能的类型：记忆优先，否则按剩余数量做概率推断。"""
-        if 0 in self.known:
-            return self.known[0]
+        """当前子弹最可能的类型：确定信息优先，否则按剩余数量推断（五五开随机）。"""
+        certain = self.known_current(game)
+        if certain is not None:
+            return certain
         live, blank = game.remaining_live, game.remaining_blank
-        if blank == 0:
+        if live > blank:
             return LIVE
-        if live == 0:
+        if blank > live:
             return BLANK
-        return LIVE if live >= blank else BLANK
+        return self.rng.choice((LIVE, BLANK))
 
     # ---- 决策 ---------------------------------------------------------
 
     def next_action(self, game: Game, me: Actor, opponent: Actor) -> Action:
         """返回下一个想做的动作；返回 shoot 时由调用方收尾。"""
 
-        # 1. 回血：有余裕时先吃过期药品，否则香烟；血量低于 2 只抽烟。
+        # 1. 回血：有余裕且未禁疗时先吃过期药品，否则抽香烟。
+        # 注：第三关剪线后庄家仍会照常抽香烟（故意演出“点了烟但什么也没发生”）。
         if me.health < me.max_health:
-            if me.health >= 2 and me.has("expiredMedicine"):
+            if me.health >= 2 and not me.no_heal and me.has("expiredMedicine"):
                 return Action("use", "expiredMedicine")
             if me.has("cigarette"):
                 return Action("use", "cigarette")
 
-        # 2. 用肾上腺素抢玩家的药来回血。
-        if me.health < me.max_health and me.health >= 2 and me.has("adrenaline"):
-            if opponent.has("expiredMedicine"):
+        # 2. 用肾上腺素抢玩家的回血道具（1 血也能抢香烟，但不会抢过期药品自杀）。
+        if me.health < me.max_health and me.has("adrenaline"):
+            if me.health >= 2 and not me.no_heal and opponent.has("expiredMedicine"):
                 return Action("steal", "expiredMedicine")
             if opponent.has("cigarette"):
                 return Action("steal", "cigarette")
 
-        # 3. 查验：放大镜 → 手机 → 啤酒（啤酒只在不清楚当前子弹时用）。
-        if not self.knows_current():
+        current = self.known_current(game)
+
+        # 3. 查验：当前弹型尚未确定时，按 放大镜 → 手机 → 啤酒 顺序查验。
+        if current is None:
             if me.has("magnifyingGlass"):
                 return Action("use", "magnifyingGlass")
-            # 原版 AI 只在剩余超过 2 发时才用手机
-            if me.has("phone") and len(game.chamber) > 2:
+            # 原版 AI 只在剩余超过 2 发时才用手机，且同一发子弹前最多打一次
+            if me.has("phone") and len(game.chamber) > 2 and not self.phone_used_this_shot:
                 return Action("use", "phone")
             if me.has("beer") and len(game.chamber) > 1:
                 return Action("use", "beer")
 
         # 4. 用肾上腺素抢查验道具。
-        if not self.knows_current() and me.has("adrenaline"):
+        if current is None and me.has("adrenaline"):
             if opponent.has("magnifyingGlass"):
                 return Action("steal", "magnifyingGlass")
             if opponent.has("beer") and len(game.chamber) > 1:
                 return Action("steal", "beer")
+            if opponent.has("phone") and len(game.chamber) > 2 and not self.phone_used_this_shot:
+                return Action("steal", "phone")
 
-        # 5. 手铐：已知实弹，或已知空弹且接下来能翻成实弹。
-        if not opponent.skip and self._should_cuff(game, me, opponent):
-            if me.has("handcuffs"):
+        # 确定本步的弹型判断（确保手铐决策与最终射击目标保持一致）
+        guess = current if current is not None else self.believe(game)
+
+        # 5. 手铐：对手可被铐，且已知实弹、或已知空弹且有足够手段翻成实弹、或倾向实弹。
+        if opponent.can_be_cuffed:
+            if me.has("handcuffs") and self._should_cuff(
+                current, guess, me, opponent, need_steal_cuff=False
+            ):
                 return Action("use", "handcuffs")
-            if me.has("adrenaline") and opponent.has("handcuffs"):
+            if (
+                me.has("adrenaline")
+                and opponent.has("handcuffs")
+                and self._should_cuff(current, guess, me, opponent, need_steal_cuff=True)
+            ):
                 return Action("steal", "handcuffs")
 
-        # 6. 子弹转换：已知空弹用逆转器，已知实弹用手锯。
-        if self.knows_current():
-            if self.known[0] == BLANK and me.has("inverter"):
+        # 6. 子弹转换与增伤：已知空弹用逆转器，已知实弹用手锯。
+        if current is not None:
+            if current == BLANK and me.has("inverter"):
                 return Action("use", "inverter")
-            if self.known[0] == LIVE and me.has("handSaw") and not game.damage_up:
+            if current == LIVE and me.has("handSaw") and not game.damage_up:
                 return Action("use", "handSaw")
 
-        # 7. 用肾上腺素抢转换道具。
-        if self.knows_current() and me.has("adrenaline"):
-            if self.known[0] == BLANK and opponent.has("inverter"):
+        # 7. 用肾上腺素抢转换与增伤道具。
+        if current is not None and me.has("adrenaline"):
+            if current == BLANK and opponent.has("inverter"):
                 return Action("steal", "inverter")
-            if self.known[0] == LIVE and opponent.has("handSaw") and not game.damage_up:
+            if current == LIVE and opponent.has("handSaw") and not game.damage_up:
                 return Action("steal", "handSaw")
 
-        # 8. 射击：有把握就按推断打，否则按概率。
-        target = "player" if self.believe(game) == LIVE else "dealer"
+        # 8. 射击：确定或倾向实弹打玩家，否则打自己搏继续行动。
+        target = "player" if guess == LIVE else "dealer"
         return Action("shoot", target=target)
 
-    def _should_cuff(self, game: Game, me: Actor, opponent: Actor) -> bool:
-        if self.knows_current():
-            bullet = self.known[0]
-            if bullet == LIVE:
+    def _should_cuff(
+        self,
+        current: int | None,
+        guess: int,
+        me: Actor,
+        opponent: Actor,
+        *,
+        need_steal_cuff: bool,
+    ) -> bool:
+        if current is not None:
+            if current == LIVE:
                 return True
-            # 空弹时，只要之后能把这一发翻成实弹，就值得先铐住玩家。
+            # 已知空弹时，只有后续真能把它翻成实弹，才值得先铐住玩家。
             if me.has("inverter"):
                 return True
-            if me.has("adrenaline") and opponent.has("inverter"):
-                return True
+            if opponent.has("inverter"):
+                needed_adrenaline = 2 if need_steal_cuff else 1
+                return me.count("adrenaline") >= needed_adrenaline
             return False
-        # 不知道具体类型时，按概率：倾向实弹就铐。
-        return self.believe(game) == LIVE
+        return guess == LIVE
 
 
 class Game:
     """整场游戏的状态。
 
     两种模式共用同一套规则，只是关卡组织方式不同：
-    * mode="tutorial"：原版 Story Mode 三关，每关五轮固定配表；
-    * mode="free"    ：普通模式，三局随机血量/子弹/道具。
+    * mode="tutorial"：原版 Story Mode 三关，每关五轮固定配表，经典 5 道具；
+    * mode="free"    ：普通模式，三局随机血量/子弹/道具，全部 9 道具。
     """
 
     def __init__(self, rng: random.Random | None = None, mode: str = "tutorial"):
@@ -286,7 +404,7 @@ class Game:
         self.mode = mode
         self.stage_no = 1
         self.round_no = 1
-        self.total_round = TOTAL_ROUND
+        self.total_round = _normalize_total_round(TOTAL_ROUND)
         self.player = Actor("player", STAGES[0]["health"])
         self.dealer = Actor("dealer", STAGES[0]["health"])
         self.chamber: list[int] = []
@@ -294,7 +412,7 @@ class Game:
         self.last_bullet = {"player": -1, "dealer": -1}
         self.wire_cut = {"player": False, "dealer": False}
         self.brain = DealerBrain(self.rng)
-        # 零散的剧情/一次性事件标记（例如第二关的 GOD 生死状）
+        # 零散的剧情/一次性事件标记（例如第二关的 GOD 生死状、首次开枪提示）
         self.flags: dict[str, bool] = {}
 
     # ---- 查询 ---------------------------------------------------------
@@ -310,6 +428,11 @@ class Game:
     @property
     def total_rounds(self) -> int:
         return len(self.stage["rounds"])
+
+    @property
+    def item_pool(self) -> tuple[str, ...]:
+        """教程模式（不吃药）只抽 5 种经典道具；普通模式（吃药）抽全部 9 种。"""
+        return BASIC_ITEM_KEYS if self.mode == "tutorial" else ITEM_KEYS
 
     @property
     def remaining_live(self) -> int:
@@ -360,15 +483,18 @@ class Game:
         }
 
     def next_round(self) -> tuple[int, int]:
-        """弹夹打空后进入该关的下一轮（最后一轮之后重复最后一轮）。"""
-        self.round_no = min(self.round_no + 1, self.total_rounds)
+        """弹夹打空后进入该关的下一轮（超出轮次表后继续计数并沿用最后一轮配比）。"""
+        self.round_no += 1
         self.damage_up = False
         self.last_bullet = {"player": -1, "dealer": -1}
+        self.player.clear_turn_effects()
+        self.dealer.clear_turn_effects()
         return self.load_round()
 
     def load_round(self) -> tuple[int, int]:
         """按当前关的轮次表装填并洗牌，返回 (实弹数, 空包弹数)。"""
-        live, blank = self.stage["rounds"][self.round_no - 1]
+        table_index = min(self.round_no, self.total_rounds) - 1
+        live, blank = self.stage["rounds"][table_index]
         bullets = [LIVE] * int(live) + [BLANK] * int(blank)
         self.rng.shuffle(bullets)
         self.chamber = bullets
@@ -381,9 +507,12 @@ class Game:
         """普通模式的一局：随机血量、随机子弹、随机道具。"""
         self.mode = "free"
         self.round_no = max(1, round_no)
-        self.total_round = TOTAL_ROUND
+        self.total_round = _normalize_total_round(TOTAL_ROUND)
 
-        health = self.rng.randint(HEALTH_RANGE[0], HEALTH_RANGE[1])
+        low_hp, high_hp = _normalize_range(HEALTH_RANGE, 1, (2, 4))
+        low_item, high_item = _normalize_range(ITEM_RANGE, 0, (2, 4))
+
+        health = self.rng.randint(low_hp, high_hp)
         self.player.reset(health)
         self.dealer.reset(health)
         self.wire_cut = {"player": False, "dealer": False}
@@ -392,7 +521,7 @@ class Game:
         self.brain.reset()
 
         live, blank = self.load_free_chamber()
-        count = self.rng.randint(ITEM_RANGE[0], ITEM_RANGE[1])
+        count = self.rng.randint(low_item, high_item)
         player_items = self.give_items(self.player, count)
         dealer_items = self.give_items(self.dealer, count)
         return {
@@ -408,8 +537,11 @@ class Game:
         """普通模式子弹打空后重新装填，并重新发道具。"""
         self.damage_up = False
         self.last_bullet = {"player": -1, "dealer": -1}
+        self.player.clear_turn_effects()
+        self.dealer.clear_turn_effects()
         live, blank = self.load_free_chamber()
-        count = self.rng.randint(ITEM_RANGE[0], ITEM_RANGE[1])
+        low_item, high_item = _normalize_range(ITEM_RANGE, 0, (2, 4))
+        count = self.rng.randint(low_item, high_item)
         player_items = self.give_items(self.player, count)
         dealer_items = self.give_items(self.dealer, count)
         return {
@@ -425,7 +557,7 @@ class Game:
             live = self.rng.randint(1, 5)
             blank = self.rng.randint(1, 5)
         else:
-            live, blank = self.rng.choice(INIT_BULLET_LIST)
+            live, blank = self.rng.choice(_normalize_bullet_list(INIT_BULLET_LIST))
 
         bullets = [LIVE] * int(live) + [BLANK] * int(blank)
         self.rng.shuffle(bullets)
@@ -452,13 +584,13 @@ class Game:
         """随机给一件道具；道具栏满了返回 None。"""
         if len(actor.inventory) >= MAX_ITEMS:
             return None
-        item = self.rng.choice(ITEM_KEYS)
+        item = self.rng.choice(self.item_pool)
         actor.inventory.append(item)
         return item
 
     def give_items(self, actor: Actor, count: int) -> list[str]:
         got: list[str] = []
-        for _ in range(count):
+        for _ in range(max(0, count)):
             item = self.draw_item(actor)
             if item is None:
                 break
@@ -470,17 +602,11 @@ class Game:
     def peek_phone(self) -> tuple[int, int]:
         """手机：随机预知一颗“未来”的子弹，返回 (偏移, 类型)。
 
-        照原版 BurnerPhone.gd：
-        * 永远不看当前这一发（索引从 1 开始）；
-        * 范围是第 2 发到最后一发；
-        * 文案只到“第 7 发”，索引 7/8 退回到 6；
-        * 只剩 1 发时给不出信息，返回 (-1, -1)。
+        永远不看当前这一发（索引从 1 开始）；只剩 1 发时返回 (-1, -1)。
         """
         if len(self.chamber) < 2:
             return -1, -1
         offset = self.rng.randint(1, len(self.chamber) - 1)
-        if offset >= 7:
-            offset = 6
         return offset, self.chamber[offset]
 
     def shoot(self, shooter: str, target: str) -> tuple[int | None, int, bool]:
@@ -493,9 +619,12 @@ class Game:
         self.last_bullet[shooter] = bullet
         cut = False
 
+        # 手锯只对下一次射击生效：无论实弹还是空包弹，开枪后都必须恢复
+        boosted = self.damage_up
+        self.damage_up = False
+
         if bullet == LIVE:
-            damage = 2 if self.damage_up else 1
-            self.damage_up = False
+            damage = 2 if boosted else 1
             target_actor.harm(damage)
             cut = self.cut_wire_if_needed(target_actor)
         else:
@@ -516,9 +645,11 @@ class Game:
         """逆转器：翻转当前子弹，返回翻转后的类型。"""
         if not self.chamber:
             return None
+        dealer_knew = self.brain.known_current(self) is not None
         self.chamber[0] = BLANK if self.chamber[0] == LIVE else LIVE
-        # 庄家如果记得这颗，也要跟着改
-        self.brain.remember(0, self.chamber[0])
+        # 只有庄家原本就确定这颗子弹类型时，才跟着更新它的记忆
+        if dealer_knew:
+            self.brain.remember(0, self.chamber[0])
         return self.chamber[0]
 
     def _advance(self) -> None:
@@ -532,11 +663,24 @@ class Game:
             return False
         if item == "adrenaline":
             return False
-        if item == "handcuffs" and target.skip:
+        if item == "handcuffs" and not target.can_be_cuffed:
             return False
         if item == "handSaw" and self.damage_up:
             return False
         return True
+
+    def has_stealable_item(self, actor: Actor, target: Actor) -> bool:
+        """target 背包中是否存在至少一件能被肾上腺素合法抢夺并使用的道具。"""
+        return any(self.can_steal(actor, target, item) for item in target.inventory)
+
+    def check_adrenaline(self, actor: Actor) -> UseResult:
+        """校验肾上腺素能否使用（不消耗道具），供交互层前置检查。"""
+        opponent = self.opponent(actor)
+        if not opponent.inventory:
+            return UseResult("adrenaline", ok=False, consumed=False, reason="noTargetItems")
+        if not self.has_stealable_item(actor, opponent):
+            return UseResult("adrenaline", ok=False, consumed=False, reason="noStealableItems")
+        return UseResult("adrenaline", ok=True, consumed=False, value=1)
 
     def steal(self, actor: Actor, target: Actor, index: int) -> str:
         """从 target 拿走第 index 件道具放进 actor 的道具栏。"""
@@ -564,11 +708,16 @@ class Game:
             if not self.chamber:
                 return UseResult(item, ok=False, consumed=False, reason="emptyChamber")
             actor.take(index)
-            return UseResult(item, value=self.chamber[0])
+            bullet = self.chamber[0]
+            if actor.key == "dealer":
+                self.brain.remember(0, bullet)
+            return UseResult(item, value=bullet)
 
         if item == "handcuffs":
             if opponent.skip:
                 return UseResult(item, ok=False, consumed=False, reason="targetSkipped")
+            if opponent.cuff_immune:
+                return UseResult(item, ok=False, consumed=False, reason="targetImmune")
             opponent.skip = True
             actor.take(index)
             return UseResult(item, value=1)
@@ -587,16 +736,18 @@ class Game:
         if item == "phone":
             offset, bullet = self.peek_phone()
             actor.take(index)
+            if actor.key == "dealer":
+                self.brain.phone_used_this_shot = True
             if offset < 0:
                 return UseResult(item, ok=False, consumed=True, reason="notEnoughBullets")
-            # 庄家也要把看到的结果记进记忆，否则手机等于白用
             if actor.key == "dealer":
                 self.brain.remember(offset, bullet)
             return UseResult(item, value=bullet, offset=offset)
 
         if item == "adrenaline":
-            if not opponent.inventory:
-                return UseResult(item, ok=False, consumed=False, reason="noTargetItems")
+            check = self.check_adrenaline(actor)
+            if not check.ok:
+                return check
             actor.take(index)
             return UseResult(item, value=1)
 
@@ -614,8 +765,8 @@ class Game:
                 healed = actor.heal(2)
                 return UseResult(item, value=healed, reason="success")
             lost = actor.harm(1)
-            self.cut_wire_if_needed(actor)
-            return UseResult(item, value=-lost, reason="fail")
+            cut = self.cut_wire_if_needed(actor)
+            return UseResult(item, value=-lost, reason="fail", wire_cut=cut)
 
         # 理论上不会走到这里
         return UseResult(item, ok=False, consumed=False, reason="unknown")
