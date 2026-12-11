@@ -128,6 +128,13 @@ def _self_hit_clear() -> None:
 
 def player_turn(game: Game, cheat: bool) -> None:
     player = game.player
+    debug.log(
+        "turn=player begin chamber=%s p_skip=%s d_skip=%s d_immune=%s",
+        game.chamber,
+        player.skip,
+        game.dealer.skip,
+        game.dealer.cuff_immune,
+    )
 
     if player.consume_skip():
         ui.clear()
@@ -481,6 +488,13 @@ def _narrate_player_use(game: Game, result) -> None:
 
 def dealer_turn(game: Game) -> None:
     dealer = game.dealer
+    debug.log(
+        "turn=dealer begin chamber=%s d_skip=%s d_immune=%s p_skip=%s",
+        game.chamber,
+        dealer.skip,
+        dealer.cuff_immune,
+        game.player.skip,
+    )
     if dealer.consume_skip():
         ui.clear()
         ui.desk(game, player_turn=False)

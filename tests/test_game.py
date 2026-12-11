@@ -159,8 +159,23 @@ class TestCoreRulesAndAI(unittest.TestCase):
     def test_believe_50_50_has_randomness(self):
         game = Game(rng=random.Random(123), mode="free")
         game.chamber = [LIVE, BLANK]
-        picks = {game.brain.believe(game) for _ in range(30)}
+        picks = set()
+        for _ in range(30):
+            game.brain.fifty_fifty_choice = None  # 模拟每一发重新掷一次
+            picks.add(game.brain.believe(game))
         self.assertEqual(picks, {LIVE, BLANK})
+
+    def test_fifty_fifty_choice_stable_within_one_shell(self):
+        """五五开时同一发子弹内判断必须稳定，否则庄家锯枪后会改打自己。"""
+        game = Game(rng=random.Random(7), mode="free")
+        game.chamber = [LIVE, BLANK]
+        first = game.brain.believe(game)
+        for _ in range(20):
+            self.assertEqual(game.brain.believe(game), first)
+        # 开枪推进后才允许重新掷
+        game.brain.advance()
+        game.brain.believe(game)
+        self.assertIsNotNone(game.brain.fifty_fifty_choice)
 
     def test_tutorial_uses_only_classic_5_items_and_free_uses_all_9(self):
         t_game = Game(rng=random.Random(7), mode="tutorial")
@@ -365,6 +380,136 @@ class TestSelfHitClearTimingAndUX(unittest.TestCase):
             self.assertEqual(ui.get_speed(), 5.0)
             battle.say_hello("ALICE")
             self.assertEqual(ui.get_speed(), float(gameConfig.TYPRINT_SPEED_UP))
+
+    def test_handcuff_only_skips_one_dealer_turn(self):
+        """假真假真：打自己空包弹→戴手铐→打庄家（庄家跳过）→再打庄家，庄家必须接管回合。"""
+        game = Game(rng=random.Random(0), mode="free")
+        game.player.reset(4)
+        game.dealer.reset(4)
+        game.chamber = [BLANK, LIVE, BLANK, LIVE]
+        game.player.inventory = ["handcuffs"]
+        game.dealer.inventory = []
+
+        script = iter(["s", "1", "0", "1", "s", "0", "s", "0"])
+        shots = []
+
+        real_shoot = game.shoot
+
+        def shoot(shooter, target):
+            res = real_shoot(shooter, target)
+            shots.append((shooter, target, res[0]))
+            return res
+
+        game.shoot = shoot
+
+        with (
+            patch.object(ui, "ask", side_effect=lambda prompt="": next(script, "")),
+            patch.object(ui, "clear"),
+            patch.object(ui, "desk"),
+            patch.object(ui, "tyPrint"),
+            patch.object(ui, "pause"),
+            redirect_stdout(io.StringIO()),
+        ):
+            # 第 1 发打自己（空包弹）→ 戴手铐 → 第 2 发打庄家（实弹）
+            battle.player_turn(game, False)
+            self.assertTrue(game.dealer.skip)
+            self.assertEqual(len(shots), 2)
+
+            # 庄家回合被手铐跳过
+            battle.dealer_turn(game)
+            self.assertFalse(game.dealer.skip)
+
+            # 第 3 发打庄家（空包弹）→ 回合结束
+            battle.player_turn(game, False)
+            self.assertEqual(len(game.chamber), 1)
+
+            # 庄家必须真正行动（开枪打掉最后一发），不能被再次跳过
+            battle.dealer_turn(game)
+
+        self.assertEqual(len(game.chamber), 0)
+        self.assertEqual(shots[-1][0], "dealer")
+        self.assertEqual(len(shots), 4)
+
+    def test_dealer_uses_handsaw_when_aiming_player_without_certainty(self):
+        """庄家不确定弹型但倾向实弹（打算打玩家）时，必须先用手锯再开枪。"""
+        game = Game(rng=random.Random(0), mode="tutorial")
+        game.start_stage(2)
+        game.dealer.inventory = ["handSaw"]
+        game.dealer.health = game.dealer.max_health
+        # 2 实 1 空：既不是全实也不是全空 -> current 不确定，believe 倾向实弹
+        game.chamber = [LIVE, LIVE, BLANK]
+        self.assertIsNone(game.brain.known_current(game))
+        self.assertEqual(game.brain.believe(game), LIVE)
+
+        act = game.brain.next_action(game, game.dealer, game.player)
+        self.assertEqual((act.kind, act.item), ("use", "handSaw"))
+
+        # 锯完枪后，下一步应朝玩家开枪，而不是打自己
+        game.use_item(game.dealer, game.dealer.inventory.index("handSaw"))
+        self.assertTrue(game.damage_up)
+        act2 = game.brain.next_action(game, game.dealer, game.player)
+        self.assertEqual((act2.kind, act2.target), ("shoot", "player"))
+
+        # 若统计上倾向空包弹，则不打玩家，也就不该浪费手锯
+        game2 = Game(rng=random.Random(0), mode="tutorial")
+        game2.start_stage(2)
+        game2.dealer.inventory = ["handSaw"]
+        game2.dealer.health = game2.dealer.max_health
+        game2.chamber = [BLANK, BLANK, LIVE]
+        self.assertEqual(game2.brain.believe(game2), BLANK)
+        act3 = game2.brain.next_action(game2, game2.dealer, game2.player)
+        self.assertEqual((act3.kind, act3.target), ("shoot", "dealer"))
+        self.assertFalse(game2.damage_up)
+
+    def test_item_draw_downweights_items_already_on_table(self):
+        """台面同种道具越多，越不容易再抽到同种（避免连抽 8 根香烟）。"""
+        cigarette_hits = 0
+        for seed in range(200):
+            game = Game(rng=random.Random(seed), mode="free")
+            game.player.reset(4)
+            game.dealer.reset(4)
+            game.player.inventory = []
+            game.dealer.inventory = ["cigarette"] * 4
+            if game.draw_item(game.player) == "cigarette":
+                cigarette_hits += 1
+        # 9 种道具均分时约 22 次；台面已有 4 根香烟后应显著低于均分
+        self.assertLess(cigarette_hits, 10)
+
+    def test_item_draw_does_not_stack_one_item(self):
+        """连续抽 8 件道具时，同种不应堆积到离谱的数量。"""
+        worst = 0
+        for seed in range(60):
+            game = Game(rng=random.Random(seed), mode="free")
+            game.player.reset(4)
+            game.dealer.reset(4)
+            game.player.inventory = []
+            game.dealer.inventory = []
+            for _ in range(8):
+                game.draw_item(game.player)
+            counts: dict[str, int] = {}
+            for item in game.player.inventory:
+                counts[item] = counts.get(item, 0) + 1
+            worst = max(worst, max(counts.values()))
+        self.assertLessEqual(worst, 4)
+
+    def test_item_draw_weights_recover_after_use(self):
+        """道具被用掉离开背包后，该道具应重新变得容易被抽到。"""
+        game = Game(rng=random.Random(3), mode="free")
+        game.player.reset(4)
+        game.dealer.reset(4)
+        game.player.inventory = ["cigarette"] * 6
+        game.dealer.inventory = []
+        picks = [game.draw_item(game.player) for _ in range(2)]
+        self.assertNotIn("cigarette", picks)
+
+        # 每次抽之前清空背包，模拟"抽到就用掉"，香烟应回到接近 1/9 的概率
+        game.player.inventory.clear()
+        hits = 0
+        for _ in range(300):
+            game.player.inventory.clear()
+            if game.draw_item(game.player) == "cigarette":
+                hits += 1
+        self.assertGreater(hits, 20)
 
     def test_title_art_has_no_double_backslashes_and_adapts_width(self):
         self.assertNotIn("\\\\", br.TITLE_ART_WIDE)

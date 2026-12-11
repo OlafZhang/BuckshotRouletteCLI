@@ -248,22 +248,29 @@ class DealerBrain:
         self.known: dict[int, int] = {}
         # 避免同一发子弹前在没有放大镜时把多部手机一口气全打光
         self.phone_used_this_shot = False
+        # 五五开时本发子弹的随机判断：当前这发打完前保持不变，
+        # 否则庄家可能先锯枪、下一步又改主意打自己。
+        self.fifty_fifty_choice: int | None = None
 
     def reset(self) -> None:
         self.known = {}
         self.phone_used_this_shot = False
+        self.fifty_fifty_choice = None
 
     def remember(self, offset: int, bullet: int) -> None:
         if offset >= 0 and bullet in (LIVE, BLANK):
             self.known[offset] = bullet
+            self.fifty_fifty_choice = None
 
     def advance(self) -> None:
         """弹夹前进一发：记忆整体左移。"""
         self.known = {k - 1: v for k, v in self.known.items() if k - 1 >= 0}
         self.phone_used_this_shot = False
+        self.fifty_fifty_choice = None
 
     def forget(self, offset: int = 0) -> None:
         self.known.pop(offset, None)
+        self.fifty_fifty_choice = None
 
     def known_current(self, game: Game) -> int | None:
         """返回当前已 100% 确定的子弹类型（对齐原作 DealerIntelligence.FigureOutShell）。
@@ -310,7 +317,10 @@ class DealerBrain:
             return LIVE
         if blank > live:
             return BLANK
-        return self.rng.choice((LIVE, BLANK))
+        # 五五开：本次射击前固定住随机结果，避免中途改主意
+        if self.fifty_fifty_choice is None:
+            self.fifty_fifty_choice = self.rng.choice((LIVE, BLANK))
+        return self.fifty_fifty_choice
 
     # ---- 决策 ---------------------------------------------------------
 
@@ -369,12 +379,16 @@ class DealerBrain:
             ):
                 return Action("steal", "handcuffs")
 
-        # 6. 子弹转换与增伤：已知空弹用逆转器，已知实弹用手锯。
+        # 6. 子弹转换与增伤：已知空弹用逆转器，已知实弹用手锯；
+        #    不确定弹型但统计上倾向实弹（即这一步打算打玩家）时，
+        #    照原作 DealerIntelligence 的做法先把枪锯短再开枪。
         if current is not None:
             if current == BLANK and me.has("inverter"):
                 return Action("use", "inverter")
             if current == LIVE and me.has("handSaw") and not game.damage_up:
                 return Action("use", "handSaw")
+        elif guess == LIVE and me.has("handSaw") and not game.damage_up:
+            return Action("use", "handSaw")
 
         # 7. 用肾上腺素抢转换与增伤道具。
         if current is not None and me.has("adrenaline"):
@@ -599,10 +613,22 @@ class Game:
     # ---- 道具 ---------------------------------------------------------
 
     def draw_item(self, actor: Actor) -> str | None:
-        """随机给一件道具；道具栏满了返回 None。"""
+        """随机给一件道具；道具栏满了返回 None。
+
+        对齐原作 ItemManager.GrabItem 的配额思路：同一种道具在台面（双方背包）
+        上堆得越多，被再次抽到的权重越低，避免出现连抽 8 根香烟这种情况。
+        使用掉的道具会离开背包，权重随之恢复。
+        """
         if len(actor.inventory) >= MAX_ITEMS:
             return None
-        item = self.rng.choice(self.item_pool)
+        pool = self.item_pool
+        if not pool:
+            return None
+        weights = []
+        for item in pool:
+            on_table = self.player.inventory.count(item) + self.dealer.inventory.count(item)
+            weights.append(1.0 / (1.0 + 2.0 * on_table))
+        item = self.rng.choices(pool, weights=weights, k=1)[0]
         actor.inventory.append(item)
         return item
 
