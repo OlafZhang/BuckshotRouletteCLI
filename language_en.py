@@ -42,7 +42,6 @@ LANG_CONFIRM_QUIT_GAME = "Abandon the current game and return to the main menu?"
 LANG_DESK_YOUR_TURN = "YOUR TURN"
 LANG_DESK_DEALER_TURN = "DEALER TURN"
 LANG_DESK_DAMAGE_UP = "DAMAGE x2"
-LANG_DESK_CHAMBER_LEFT = "{count} left"
 LANG_DESK_LAST_SHOT = "Last"
 
 LANG_SOUND_CLINK = f"*{cText('click', 'yellow')}*"
@@ -158,7 +157,7 @@ LANG_PLAYER_ADRENALINE_FAIL_NO_STEALABLE = (
     f"The {LANG_DEALER} has no stealable items; {cText('Adrenaline', 'yellow')} stays in your bag."
 )
 LANG_PLAYER_ADRENALINE_SELECT_ITEM = (
-    f"Enter the {LANG_DEALER}'s item # to steal (press Enter to cancel): "
+    f"Enter the {LANG_DEALER}'s item # to steal (press Enter to give up and lose your {cText('Adrenaline', 'yellow')}): "
 )
 LANG_PLAYER_ADRENALINE_FAIL_ADRENALINE = f"You cannot steal {cText('Adrenaline', 'yellow')}."
 LANG_PLAYER_ADRENALINE_FAIL_HANDSAW = f"You cannot steal the {cText('Handsaw', 'yellow')}."
@@ -167,7 +166,7 @@ LANG_PLAYER_ADRENALINE_FAIL_HANDCUFFS_REASON = f"{LANG_DEALER} cannot be cuffed 
 LANG_PLAYER_ADRENALINE_FAIL_HANDSAW_REASON = "The shotgun is already sawed-off; "
 
 LANG_AGAIN_IF_SHOT_SELF_BLANK = (
-    f"Tip: Shooting yourself with a {cText('blank', 'cyan')} gives you another turn."
+    f"Shooting yourself with a {cText('blank', 'cyan')} skips the Dealer's turn."
 )
 LANG_PLAYER_AIM_TARGET = f"{cText('SELECT A TARGET', 'red')}."
 LANG_PLAYER_AIM_INPUT = "Your choice: "

@@ -112,6 +112,16 @@ class TestCoreRulesAndAI(unittest.TestCase):
         act2 = game.brain.next_action(game, game.dealer, game.player)
         self.assertEqual((act2.kind, act2.item), ("use", "inverter"))
 
+    def test_dealer_figure_out_shell_by_phone_elimination(self):
+        # 对齐原作 DealerIntelligence.FigureOutShell：1 实 2 空，手机已知第 2 发(下标1)是实弹 → 当前必为空包弹
+        game = Game(rng=random.Random(31), mode="free")
+        game.chamber = [BLANK, LIVE, BLANK]
+        game.brain.remember(1, LIVE)
+        self.assertEqual(game.brain.known_current(game), BLANK)
+        game.dealer.inventory = ["magnifyingGlass", "inverter"]
+        act = game.brain.next_action(game, game.dealer, game.player)
+        self.assertEqual((act.kind, act.item), ("use", "inverter"))
+
     def test_dealer_adrenaline_no_double_spend_and_1hp_steals_cigarette(self):
         # 1 支肾上腺素面对对手手铐+逆转器，已知当前空弹：不应先偷手铐导致没法再偷逆转器
         game = Game(rng=random.Random(4), mode="free")
@@ -389,6 +399,41 @@ class TestSelfHitClearTimingAndUX(unittest.TestCase):
         src = "\n".join(Path(f).read_text(encoding="utf-8") for f in files)
         unused = sorted(k for k in zk if k not in src)
         self.assertEqual(unused, [])
+
+    def test_show_chamber_timed_auto_advance(self):
+        # <=4 发给 3 秒，>=5 发给 4 秒，直接清屏开始，绝不等待回车
+        for count, expected_pause in ((3, 3.0), (4, 3.0), (5, 4.0), (8, 4.0)):
+            game = Game(rng=random.Random(1), mode="free")
+            game.chamber = [LIVE] + [BLANK] * (count - 1)
+            pauses: list[float] = []
+            cleared = []
+            with (
+                patch.object(ui, "desk"),
+                patch.object(ui, "tyPrint"),
+                patch.object(ui, "wait_enter", side_effect=AssertionError("must not wait for enter")),
+                patch.object(ui, "ask", side_effect=AssertionError("must not ask")),
+                patch.object(ui, "pause", side_effect=lambda s=1.0: pauses.append(s)),
+                patch.object(ui, "clear", side_effect=lambda *a, **kw: cleared.append(True)),
+            ):
+                battle.show_chamber(game, cheat=False)
+            self.assertEqual(pauses, [expected_pause])
+            self.assertEqual(len(cleared), 1)
+
+    def test_self_blank_tip_only_in_tutorial_mode(self):
+        # 不吃药模式（tutorial）保留规则提示；吃药模式（free）不提示，直接选目标
+        for mode, expect_tip in (("tutorial", True), ("free", False)):
+            game = Game(rng=random.Random(1), mode=mode)
+            game.chamber = [BLANK]
+            printed: list[str] = []
+            with (
+                patch.object(ui, "ask", return_value="0"),
+                patch.object(ui, "tyPrint", side_effect=lambda t, *a, **kw: printed.append(t)),
+                patch.object(ui, "pause"),
+                redirect_stdout(io.StringIO()),
+            ):
+                battle._player_shoot(game)
+            has_tip = any(battle.LANG_AGAIN_IF_SHOT_SELF_BLANK in line for line in printed)
+            self.assertEqual(has_tip, expect_tip)
 
     def test_player_shoot_cannot_be_cancelled(self):
         game = Game(rng=random.Random(1), mode="free")

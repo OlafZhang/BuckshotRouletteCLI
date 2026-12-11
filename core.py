@@ -266,14 +266,32 @@ class DealerBrain:
         self.known.pop(offset, None)
 
     def known_current(self, game: Game) -> int | None:
-        """返回当前已 100% 确定的子弹类型（来自记忆或残局全实/全空明牌）。"""
+        """返回当前已 100% 确定的子弹类型（对齐原作 DealerIntelligence.FigureOutShell）。
+
+        包含三种确定来源：
+        1. 记忆里直接知道第 0 发（放大镜、手机推进到此发、或明牌后被逆转）；
+        2. 弹膛剩余全实弹或全空包弹；
+        3. 排除法：扣除已知的后续子弹（来自手机）后，剩余未知子弹全为实弹或全为空包弹。
+        """
         if 0 in self.known:
             return self.known[0]
         if not game.chamber:
             return None
-        if game.remaining_blank == 0:
+        live = game.remaining_live
+        blank = game.remaining_blank
+        if blank == 0:
             return LIVE
-        if game.remaining_live == 0:
+        if live == 0:
+            return BLANK
+        for offset, bullet in self.known.items():
+            if 0 < offset < len(game.chamber):
+                if bullet == LIVE:
+                    live -= 1
+                elif bullet == BLANK:
+                    blank -= 1
+        if blank <= 0:
+            return LIVE
+        if live <= 0:
             return BLANK
         return None
 

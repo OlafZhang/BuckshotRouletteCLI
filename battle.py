@@ -91,7 +91,10 @@ def say_hello(name: str) -> None:
 
 
 def show_chamber(game: Game, cheat: bool) -> None:
-    """展示弹夹（界面会打乱顺序，除非彩蛋）；按回车继续，避免走神漏看。"""
+    """展示弹夹（界面会打乱顺序，除非彩蛋）；限时展示后直接开始，不等待回车。
+
+    4 发及以下给 3 秒，5 发及以上宽限到 4 秒，保留原作瞬间记弹的压迫感。
+    """
     debug.log(
         "chamber=%s live=%s blank=%s", game.chamber, game.remaining_live, game.remaining_blank
     )
@@ -102,7 +105,7 @@ def show_chamber(game: Game, cheat: bool) -> None:
         f"{LANG_BULLET_SHOW_BLANK_ATHEAD}{cText(game.remaining_blank, 'cyan')}"
         f"{LANG_BULLET_SHOW_BLANK_ATTAIL}"
     )
-    ui.wait_enter()
+    ui.pause(4.0 if len(game.chamber) >= 5 else 3.0)
     ui.clear()
 
 
@@ -209,14 +212,18 @@ def _player_use_item(game: Game, index: int) -> None:
     if confirm not in ("1", "y", "yes"):
         return
 
-    # 肾上腺素特殊处理：先校验是否有合法可抢目标，并在选定目标后才消耗，避免无目标白扣或无法反悔
+    # 肾上腺素先校验是否有合法可抢目标；有目标则立刻注射消耗，不可收回
     if item == "adrenaline":
-        check = game.check_adrenaline(player)
-        if not check.ok:
-            debug.log("player adrenaline blocked reason=%s", check.reason)
-            _narrate_player_use(game, check)
-            return
-        _player_adrenaline(game, index)
+        result = game.use_item(player, index)
+        debug.log(
+            "player uses adrenaline ok=%s consumed=%s reason=%s",
+            result.ok,
+            result.consumed,
+            result.reason or "-",
+        )
+        _narrate_player_use(game, result)
+        if result.ok:
+            _player_adrenaline(game)
         return
 
     result = game.use_item(player, index)
@@ -235,8 +242,8 @@ def _player_use_item(game: Game, index: int) -> None:
 
 def _player_shoot(game: Game) -> bool:
     """玩家开枪（举枪即落子无悔，不可取消）；返回 True 表示空包弹打自己后可继续行动。"""
-    if not game.flags.get("seen_self_blank_tip"):
-        game.flags["seen_self_blank_tip"] = True
+    # 不吃药模式（教程）保留规则提示；吃药模式直接选目标
+    if game.mode == "tutorial":
         ui.tyPrint(LANG_AGAIN_IF_SHOT_SELF_BLANK)
 
     ui.tyPrint(LANG_PLAYER_AIM_TARGET)
@@ -302,7 +309,7 @@ def _player_shoot(game: Game) -> bool:
         return target == "player"
 
 
-def _player_adrenaline(game: Game, adrenaline_index: int) -> None:
+def _player_adrenaline(game: Game) -> None:
     dealer = game.dealer
     player = game.player
 
@@ -315,7 +322,7 @@ def _player_adrenaline(game: Game, adrenaline_index: int) -> None:
     while True:
         raw = ui.ask(LANG_PLAYER_ADRENALINE_SELECT_ITEM).strip()
         if raw == "":
-            return  # 取消返回，不消耗肾上腺素
+            return  # 放弃使用，已注射的肾上腺素不退还
         if not raw.isdigit():
             ui.tyPrint(LANG_INVALID_CHOICE)
             continue
@@ -338,10 +345,6 @@ def _player_adrenaline(game: Game, adrenaline_index: int) -> None:
             ui.tyPrint(LANG_PLAYER_ADRENALINE_FAIL_HANDSAW)
             continue
 
-        # 选中合法目标后再真正消耗肾上腺素并执行偷取与使用
-        player.take(adrenaline_index)
-        ui.tyPrint(LANG_PLAYER_USE_ADRENALINE)
-        ui.pause(1.2)
         game.steal(player, dealer, index)
         debug.log("player adrenaline steals %s", item)
         ui.tyPrint(

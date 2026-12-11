@@ -287,11 +287,10 @@ def _fit_text(text: str, max_width: int, style: str = "") -> Text:
 
 def _health_text(actor) -> str:
     if actor.no_heal:
-        bars = "⚡" * actor.health + " 💀"
+        text = "⚡" * actor.health + " 💀"
     else:
         lost = max(0, actor.max_health - actor.health)
-        bars = "⚡" * actor.health + "·" * lost
-    text = f"{bars} ({actor.health}/{actor.max_health})"
+        text = "⚡" * actor.health + "·" * lost
     if actor.skip:
         text += " ⛓️"
     return text
@@ -305,7 +304,7 @@ def _gun_text(game: Game, show_bullet: bool, cheat: bool) -> str:
             random.shuffle(bullets)
         return "🔫 " + "".join("🔴" if b == LIVE else "🔵" for b in bullets)
 
-    parts = [f"🔫 [{LANG_DESK_CHAMBER_LEFT.format(count=len(game.chamber))}]"]
+    parts = ["🔫"]
     if game.damage_up:
         parts.append(f"[{LANG_DESK_DAMAGE_UP}]")
 
